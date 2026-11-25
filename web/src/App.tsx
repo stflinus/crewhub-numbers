@@ -1,0 +1,98 @@
+import { ReactNode } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import Layout from './components/Layout';
+import { Spinner, Toasts } from './components/ui';
+import { APP_NAME } from './config';
+import { useAuth } from './lib/auth';
+import { DataProvider } from './lib/data';
+import { configured } from './lib/supabase';
+import { Role } from './lib/types';
+import Account from './pages/Account';
+import Activity from './pages/Activity';
+import CalendarPage from './pages/Calendar';
+import Dashboard from './pages/Dashboard';
+import Errors from './pages/Errors';
+import HelpDesk, { TicketDetail } from './pages/HelpDesk';
+import Login, { ForgotPassword, SetPassword } from './pages/Login';
+import Notifications from './pages/Notifications';
+import Pay from './pages/Pay';
+import People from './pages/People';
+import Teams from './pages/Teams';
+import TimeOffPage from './pages/TimeOff';
+import Travel from './pages/Travel';
+import TripDetail from './pages/TripDetail';
+
+function Only({ roles, children }: { roles: Role[]; children: ReactNode }) {
+  const { me } = useAuth();
+  if (!me || !roles.includes(me.role)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+export default function App() {
+  const { loading, session, me, recovery, signOut } = useAuth();
+
+  if (!configured) {
+    return (
+      <div className="center-screen">
+        <div className="auth-card">
+          <h1>{APP_NAME} isn't connected yet</h1>
+          <p>Add the Supabase URL and key to the <code>.env</code> file and rebuild. See SETUP.md, step 4.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading) return <div className="center-screen"><Spinner /></div>;
+
+  if (!session) {
+    return (
+      <>
+        <Routes>
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="*" element={<Login />} />
+        </Routes>
+        <Toasts />
+      </>
+    );
+  }
+
+  if (recovery) return (<><SetPassword /><Toasts /></>);
+
+  if (!me) {
+    return (
+      <div className="center-screen">
+        <div className="auth-card">
+          <h1>No access</h1>
+          <p>This login isn't linked to an active person in {APP_NAME}. Ask an administrator to check your account.</p>
+          <button className="btn" onClick={() => void signOut()}>Sign out</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <DataProvider>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route index element={<Dashboard />} />
+          <Route path="calendar" element={<CalendarPage />} />
+          <Route path="travel" element={<Only roles={['admin', 'travel_manager', 'team_lead', 'rep']}><Travel /></Only>} />
+          <Route path="travel/:id" element={<Only roles={['admin', 'travel_manager', 'team_lead', 'rep']}><TripDetail /></Only>} />
+          <Route path="pay" element={<Pay />} />
+          <Route path="time-off" element={<TimeOffPage />} />
+          <Route path="help-desk" element={<HelpDesk />} />
+          <Route path="help-desk/:id" element={<TicketDetail />} />
+          <Route path="people" element={<Only roles={['admin']}><People /></Only>} />
+          <Route path="teams" element={<Only roles={['admin']}><Teams /></Only>} />
+          <Route path="activity" element={<Only roles={['admin']}><Activity /></Only>} />
+          <Route path="errors" element={<Only roles={['admin']}><Errors /></Only>} />
+          <Route path="notifications" element={<Notifications />} />
+          <Route path="account" element={<Account />} />
+          <Route path="set-password" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<div className="card"><div className="card-body"><h2>Page not found</h2></div></div>} />
+        </Route>
+      </Routes>
+      <Toasts />
+    </DataProvider>
+  );
+}
