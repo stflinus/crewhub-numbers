@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "CrewHub Numbers",
+    "slug": "crewhub-numbers",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "crewhub-numbers",
+    "userInterfaceStyle": "automatic",
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
