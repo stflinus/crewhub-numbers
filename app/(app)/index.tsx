@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { checkAppHealth } from '../lib/app-health';
+import { checkAppHealth } from '../../lib/app-health';
+import { useEmployeeSession } from '../../lib/employee-session';
+import type { EmployeeRole } from '../../lib/parse-current-employee';
 
 type DatabaseCheckState =
   | { status: 'idle' }
@@ -10,13 +12,46 @@ type DatabaseCheckState =
   | { status: 'missing' }
   | { status: 'error'; message: string };
 
+const roleLabels: Record<EmployeeRole, string> = {
+  rep: 'Rep',
+  team_lead: 'Team lead',
+  support: 'Support',
+  admin: 'Admin',
+  final_approver: 'Final approver',
+};
+
+function formatRoles(roles: EmployeeRole[]): string {
+  if (roles.length === 0) {
+    return 'No roles assigned.';
+  }
+  return roles.map((role) => roleLabels[role]).join(', ');
+}
+
 export default function HomeScreen() {
+  const session = useEmployeeSession();
+  if (session.phase !== 'ready' || !session.employee) {
+    return null;
+  }
+  const employee = session.employee;
+
   return (
     <View style={styles.container}>
       <Text style={styles.title}>CrewHub Numbers</Text>
       <Text style={styles.subtitle}>
+        {employee.givenName} {employee.familyName}
+      </Text>
+      <Text style={styles.subtitle}>Employee ID {employee.employeeId}</Text>
+      <Text style={styles.subtitle}>{formatRoles(employee.roles)}</Text>
+      <Text style={styles.subtitle}>
         Sales tracking, reporting, commissions, expenses, and payroll approvals.
       </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={session.logout}
+        style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
+      >
+        <Text style={styles.buttonLabel}>Log out</Text>
+      </Pressable>
       {__DEV__ ? <DatabaseCheck /> : null}
     </View>
   );
@@ -99,6 +134,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 16,
+    marginBottom: 4,
     textAlign: 'center',
   },
   check: {
@@ -109,6 +145,7 @@ const styles = StyleSheet.create({
   button: {
     borderRadius: 8,
     borderWidth: 1,
+    marginTop: 20,
     paddingHorizontal: 16,
     paddingVertical: 10,
   },

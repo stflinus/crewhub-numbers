@@ -1,4 +1,7 @@
+-- Ongoing security checks for the foundation tables.
 -- Run after 20261126162000_create_foundation.sql commits.
+-- Rows in those tables are allowed. Development employees do not fail this script.
+-- Empty-database checks are in verify_foundation_empty.sql.
 -- Every query below is read-only. A failing check raises an exception.
 -- Expected client privileges: no rows. Expected storage warning: no rows.
 
@@ -153,15 +156,19 @@ begin
     raise exception 'Expected no anon/authenticated/PUBLIC grants, found %', grant_count;
   end if;
 
-  if exists (
-    select 1 from public.employees
-    union all select 1 from public.employee_private
-    union all select 1 from public.employee_roles
-    union all select 1 from public.teams
-    union all select 1 from public.team_memberships
-    union all select 1 from public.shows
+  if not exists (
+    select 1
+    from pg_trigger
+    where tgname = 'employee_roles_reject_client_assignment'
+      and not tgisinternal
   ) then
-    raise exception 'Foundation tables must stay empty';
+    raise exception 'employee role assignment trigger is missing';
+  end if;
+
+  if position(
+    'auth.uid()' in pg_get_functiondef('public.reject_client_role_assignment()'::regprocedure)
+  ) = 0 then
+    raise exception 'employee role assignment guard must derive identity from auth.uid()';
   end if;
 
   select b.public into bucket_public
