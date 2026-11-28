@@ -4,6 +4,8 @@ Signed-in access uses the roles on `employee_roles`. A person can hold more than
 
 Login and logout stay a separate gate. A signed-out person cannot open these sections. Future modules listed here have no records yet.
 
+Pay calculation, manifest fields, and report formulas are recorded in `docs/business-rules.md`. They do not change the access rules in this file.
+
 ## Access
 
 | Role | Deals | Reports | Pay | Expenses | Employees | Approvals |

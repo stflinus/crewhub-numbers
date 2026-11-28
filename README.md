@@ -49,3 +49,9 @@ These are the Expo SDK 58 versions this app uses:
 `expo-constants`, `expo-linking`, `expo-status-bar`, `react-native-safe-area-context`, and `react-native-screens` use the versions Expo SDK 58 lists as compatible. `@types/react` is `~19.3.3`, matching React 19.3 and React Native’s `@types/react` peer range (`^19.1.1`).
 
 `react-dom` is pinned to `19.3.0`, the version bundled with Expo SDK 58. Expo Router depends on Radix packages that require `react-dom`. Leaving it unpinned installs `react-dom@19.3.1`, which asks for React `^19.3.1` and conflicts with React `19.3.0`.
+
+## Product decisions
+
+- Access: `supabase/permissions.md`
+- Receipts: `supabase/receipts.md`
+- Pay, manifests, and reporting: `docs/business-rules.md`
