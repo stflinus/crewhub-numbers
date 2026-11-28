@@ -5,6 +5,7 @@ export type AppScreen =
   | 'team-deals'
   | 'teams'
   | 'all-deals'
+  | 'manifest-preview'
   | 'reports'
   | 'pay'
   | 'pay-records'
@@ -19,6 +20,7 @@ export type AppHref =
   | '/team-deals'
   | '/teams'
   | '/all-deals'
+  | '/manifest-preview'
   | '/reports'
   | '/pay'
   | '/pay-records'
@@ -43,6 +45,7 @@ export const navigationScreens: readonly NavigationItem[] = [
   { screen: 'team-deals', title: 'Team deals', href: '/team-deals' },
   { screen: 'teams', title: 'All teams', href: '/teams' },
   { screen: 'all-deals', title: 'All deals', href: '/all-deals' },
+  { screen: 'manifest-preview', title: 'Manifest preview', href: '/manifest-preview' },
   { screen: 'reports', title: 'Reports', href: '/reports' },
   { screen: 'pay', title: 'Pay', href: '/pay' },
   { screen: 'pay-records', title: 'Pay records', href: '/pay-records' },
@@ -79,6 +82,7 @@ export function canAccess(roles: readonly EmployeeRole[], screen: AppScreen): bo
     case 'teams':
       return isSupport || isAdmin;
     case 'all-deals':
+    case 'manifest-preview':
     case 'all-expenses':
     case 'pay-records':
     case 'approvals':
@@ -131,6 +135,8 @@ export function screenMessages(screen: AppScreen, roles: readonly EmployeeRole[]
     }
     case 'all-deals':
       return ['Viewing all deals is not available yet.'];
+    case 'manifest-preview':
+      return [];
     case 'reports':
       if (hasRole(roles, 'admin')) {
         return ['Current reports are not available yet.'];

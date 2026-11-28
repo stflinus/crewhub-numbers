@@ -7,7 +7,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:manifest": "node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/test-manifest-preview.mts"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
