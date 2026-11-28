@@ -1,8 +1,8 @@
 # Business rules
 
-Confirmed decisions for pay, manifests, and reporting. Nothing in this file adds a workflow, a database change, or an import.
+Confirmed decisions for pay, manifests, tours, deals, and reporting. This file records the rules. Applying them is a separate change.
 
-Who can see deals, reports, and pay stays in `supabase/permissions.md`. Receipt handling stays in `supabase/receipts.md`. Deal, report, and pay screens still have no workflows and show no invented records.
+Who can see deals, reports, and pay stays in `supabase/permissions.md`. Receipt handling stays in `supabase/receipts.md`. Report, pay, and expense screens still have no workflows and show no invented records.
 
 ## Pay
 
@@ -41,14 +41,34 @@ https://docs.google.com/spreadsheets/d/1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6r
 Using this copy does not authorize edits to active manifests or setup of a production import.
 
 - `AMOUNT` is the sale price. It is not money collected.
-- Preserve `YES`, `POP`, and `NQ` as supplied. Their business meanings are not defined here.
-- Other supplied values stay as entered. They are not reinterpreted as `YES`, `POP`, or `NQ`.
+- The exact values `YES`, `POP`, and `NQ` mean the client attended. Preserve each category. Do not collapse them.
+- Other supplied values stay as entered. They are not reinterpreted as `YES`, `POP`, or `NQ`, and they do not mean the client attended.
 
 Internal manifest management with web access is discussion only. It is not approved scope. That discussion is awaiting Tuesday confirmation.
 
+## Tours and deals
+
+- Every active attended tour has resolved rep assignments, including a tour that does not become a written deal. An unresolved attended source row is flagged for correction and does not become an active tour.
+- `SALESMAN` supplies those assignments. Split names on `/`, `\`, or `&`, then trim each name. Other punctuation stays inside the token.
+- Resolve each token through an explicit employee mapping. A missing mapping and more than one mapping for the same token are flagged. Neither one chooses an employee.
+- A sale price is valid when the trimmed source text is a positive number, with an optional leading `$`, thousands commas, and at most two decimal places. Zero, a blank, and any other text are not a valid sale price.
+- A valid sale price creates one written deal, initially `Pending`, only when the tour resolves to 1–4 employees. More than four employees on a deal remains outside scope.
+- One tour has at most one written deal. The source identity is the spreadsheet id, the sheet id, and the booking ID. A repeated booking ID in one import is rejected and does not replace another client. A moved row keeps the same tour.
+- `CONF/CXL` is the source appointment value. It stays separate from the office deal status.
+- The manifest Team value is the call-center association. It does not grant team-lead access.
+- A tour’s road teams are established when its rep assignments first resolve, then retained. The retained team is the one team shared by every assigned rep. If there is no single shared team and every assigned rep has exactly one road team, those teams are retained. A rep’s other or later memberships are not added. When a rep belongs to more than one road team and that does not narrow to one shared team, no team lead receives the tour.
+- Source cells are kept on the tour. Approved override rows have a place beside that source data. This slice does not apply those override rows.
+- Deal reads can show a stored office status. Changing that status waits for admin review and then final approval.
+
 ## Reporting
 
-Office staff mark each deal `Pending`, `Paid in Full`, or `Canceled`. That responsibility is not assigned to an app role in `supabase/permissions.md`.
+Reports remain required. The tour and deal records are the underlying data. This slice does not add report screens or replace the reports below.
+
+- Call-center reports and their calculations must match the existing call-center reports. Those source formulas are not recorded in this repository yet, so they are not invented here.
+- Separately from those call-center reports, support rep tour mix, paid-deal close rates, the CXL percentage, and pending counts.
+- Rep tour mix counts attended tours for each rep. `YES`, `POP`, and `NQ` stay separate, including tours with no written deal.
+
+The support role and admins may initiate a change to `Paid in Full` or `Canceled`. Admin review comes first, then final approval. The storage slice shows the current status and does not apply that change.
 
 - Close percentages use paid deals. They are reported overall and separately for `YES`, `POP`, and `NQ`.
 - Pending deals appear on their own and are excluded from paid-deal counts.

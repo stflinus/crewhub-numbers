@@ -1,5 +1,10 @@
-import { GuardedUnavailable } from '../../components/unavailable-module';
+import { DealList } from '../../components/deal-list';
+import { RoleScreen } from '../../components/role-screen';
 
 export default function TeamDealsScreen() {
-  return <GuardedUnavailable screen="team-deals" />;
+  return (
+    <RoleScreen screen="team-deals">
+      <DealList source="team-deals" />
+    </RoleScreen>
+  );
 }

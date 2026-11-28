@@ -2,7 +2,7 @@
 
 Signed-in access uses the roles on `employee_roles`. A person can hold more than one role. Holding `admin` does not grant final approval. Final approval requires `final_approver`. Mike holds both `admin` and `final_approver`.
 
-Login and logout stay a separate gate. A signed-out person cannot open these sections. Future modules listed here have no records yet.
+Login and logout stay a separate gate. A signed-out person cannot open these sections. Reports, pay, expenses, and approvals listed here have no workflows yet.
 
 Pay calculation, manifest fields, and report formulas are recorded in `docs/business-rules.md`. They do not change the access rules in this file.
 
@@ -20,9 +20,13 @@ Admins can also view all teams. User management remains planned for admins: crea
 
 `employee_directory()` takes no id. It uses `auth.uid()`. Reps receive employee IDs only. Admins receive IDs and names. A person who holds both receives names. Team lead, support, and final approver receive no directory rows unless they also hold rep or admin. `employees` and `employee_private` stay closed. Role assignment stays server-controlled.
 
+`my_deals()`, `team_deals()`, and `all_deals()` take no id. Identity is `auth.uid()`. A rep sees client name, email, and cell on deals assigned to that rep. A team lead sees those details only for a road team retained on the tour. A rep’s other road-team memberships do not add access. The call-center team text does not grant that access. An admin sees every deal, including client details and assignee legal names. Assignee legal names are returned only by `all_deals()`. Support and final approver receive no deal rows from these functions unless they also hold the role that owns that list. The tour, deal, and mapping tables stay closed.
+
+Deal status is displayed. Payment and cancellation changes wait for admin review and then final approval. This slice does not edit that status.
+
 ## Not available yet
 
-Deals, reports, pay statements, expense submission, team views, and both approval steps have screens and no workflows. Those screens do not show invented records.
+Reports, pay statements, expense submission, team views, and both approval steps have screens and no workflows. Those screens do not show invented records.
 
 ## Unresolved
 

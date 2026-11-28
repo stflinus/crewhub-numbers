@@ -118,9 +118,8 @@ export function directoryView(roles: readonly EmployeeRole[]): DirectoryView | n
 export function screenMessages(screen: AppScreen, roles: readonly EmployeeRole[]): string[] {
   switch (screen) {
     case 'my-deals':
-      return ['Tracking your own live deals is not available yet.'];
     case 'team-deals':
-      return ["Tracking your team's live deals is not available yet."];
+      return [];
     case 'teams': {
       const messages: string[] = [];
       if (hasRole(roles, 'admin')) {
@@ -134,7 +133,7 @@ export function screenMessages(screen: AppScreen, roles: readonly EmployeeRole[]
       return messages;
     }
     case 'all-deals':
-      return ['Viewing all deals is not available yet.'];
+      return [];
     case 'manifest-preview':
       return [];
     case 'reports':
