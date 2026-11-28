@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { visibleNavigation } from '../../lib/access';
 import { checkAppHealth } from '../../lib/app-health';
 import { useEmployeeSession } from '../../lib/employee-session';
 import type { EmployeeRole } from '../../lib/parse-current-employee';
@@ -34,8 +36,10 @@ export default function HomeScreen() {
   }
   const employee = session.employee;
 
+  const sections = visibleNavigation(employee.roles);
+
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>CrewHub Numbers</Text>
       <Text style={styles.subtitle}>
         {employee.givenName} {employee.familyName}
@@ -45,6 +49,18 @@ export default function HomeScreen() {
       <Text style={styles.subtitle}>
         Sales tracking, reporting, commissions, expenses, and payroll approvals.
       </Text>
+      {sections.map((item) => (
+        <Pressable
+          accessibilityRole="button"
+          key={item.screen}
+          onPress={() => {
+            router.push(item.href);
+          }}
+          style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
+        >
+          <Text style={styles.buttonLabel}>{item.title}</Text>
+        </Pressable>
+      ))}
       <Pressable
         accessibilityRole="button"
         onPress={session.logout}
@@ -53,7 +69,7 @@ export default function HomeScreen() {
         <Text style={styles.buttonLabel}>Log out</Text>
       </Pressable>
       {__DEV__ ? <DatabaseCheck /> : null}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -122,8 +138,8 @@ function DatabaseCheckMessage({ check }: { check: DatabaseCheckState }) {
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
     alignItems: 'center',
+    flexGrow: 1,
     justifyContent: 'center',
     padding: 24,
   },

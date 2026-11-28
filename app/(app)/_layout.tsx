@@ -1,6 +1,7 @@
 import { Redirect, Stack } from 'expo-router';
 
 import { CheckingSignIn, ProfileLoadError } from '../../components/auth-status';
+import { navigationScreens, shouldShowProtectedApp } from '../../lib/access';
 import { useEmployeeSession } from '../../lib/employee-session';
 
 export default function ProtectedLayout() {
@@ -16,10 +17,13 @@ export default function ProtectedLayout() {
     );
   }
 
-  if (session.phase === 'ready' && session.employee) {
+  if (shouldShowProtectedApp(session.phase, session.employee !== null) && session.employee) {
     return (
       <Stack>
         <Stack.Screen name="index" options={{ title: 'CrewHub Numbers' }} />
+        {navigationScreens.map((item) => (
+          <Stack.Screen key={item.screen} name={item.screen} options={{ title: item.title }} />
+        ))}
       </Stack>
     );
   }
