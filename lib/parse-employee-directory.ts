@@ -67,3 +67,26 @@ export function interpretEmployeeDirectory(
   }
   return { status: 'ready', rows };
 }
+
+/** Local filter. Reps match employee IDs only. Admins also match legal names. */
+export function filterDirectoryRows(
+  rows: readonly DirectoryRow[],
+  query: string,
+  view: 'ids' | 'names',
+): DirectoryRow[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return rows.slice();
+  }
+  return rows.filter((row) => directorySearchText(row, view).includes(needle));
+}
+
+function directorySearchText(row: DirectoryRow, view: 'ids' | 'names'): string {
+  const employeeId = row.employeeId.trim().toLowerCase();
+  if (view !== 'names') {
+    return employeeId;
+  }
+  const givenName = row.givenName?.trim().toLowerCase() ?? '';
+  const familyName = row.familyName?.trim().toLowerCase() ?? '';
+  return `${employeeId}\n${givenName}\n${familyName}\n${givenName} ${familyName}`;
+}

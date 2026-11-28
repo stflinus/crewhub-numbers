@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 
 import { directoryView } from '../lib/access';
 import { loadEmployeeDirectory } from '../lib/employee-directory';
 import { useEmployeeSession } from '../lib/employee-session';
-import type { DirectoryRow } from '../lib/parse-employee-directory';
+import { filterDirectoryRows, type DirectoryRow } from '../lib/parse-employee-directory';
 
 type DirectoryState =
   | { status: 'loading' }
@@ -17,6 +17,11 @@ export function EmployeeDirectory() {
   const roles = session.employee?.roles ?? [];
   const view = directoryView(roles);
   const [state, setState] = useState<DirectoryState>({ status: 'loading' });
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    setQuery('');
+  }, [view]);
 
   useEffect(() => {
     if (!view) {
@@ -71,15 +76,32 @@ export function EmployeeDirectory() {
       </ScrollView>
     );
   }
+  const visible = filterDirectoryRows(state.rows, query, state.showNames ? 'names' : 'ids');
   return (
-    <ScrollView contentContainerStyle={styles.list}>
-      {state.rows.map((row) => (
-        <Text key={row.employeeId} style={styles.row}>
-          {state.showNames && row.givenName && row.familyName
-            ? `${row.employeeId}, ${row.givenName} ${row.familyName}`
-            : row.employeeId}
-        </Text>
-      ))}
+    <ScrollView
+      contentContainerStyle={visible.length === 0 ? styles.container : styles.list}
+      keyboardShouldPersistTaps="handled"
+    >
+      <TextInput
+        accessibilityLabel="Search employees"
+        autoCapitalize="none"
+        autoCorrect={false}
+        onChangeText={setQuery}
+        placeholder={state.showNames ? 'Name or employee ID' : 'Employee ID'}
+        style={styles.search}
+        value={query}
+      />
+      {visible.length === 0 ? (
+        <Text style={styles.message}>No matching employees</Text>
+      ) : (
+        visible.map((row) => (
+          <Text key={row.employeeId} style={styles.row}>
+            {state.showNames && row.givenName && row.familyName
+              ? `${row.employeeId}, ${row.givenName} ${row.familyName}`
+              : row.employeeId}
+          </Text>
+        ))
+      )}
     </ScrollView>
   );
 }
@@ -102,5 +124,14 @@ const styles = StyleSheet.create({
   row: {
     fontSize: 16,
     marginBottom: 12,
+  },
+  search: {
+    alignSelf: 'stretch',
+    borderRadius: 8,
+    borderWidth: 1,
+    fontSize: 16,
+    marginBottom: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
 });
