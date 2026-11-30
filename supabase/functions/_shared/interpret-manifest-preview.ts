@@ -1,18 +1,43 @@
 import {
-  MANIFEST_RANGE,
-  MANIFEST_SHEET_ID,
   MANIFEST_SPREADSHEET_ID,
-  MANIFEST_TAB,
+  VERIFIED_MANIFEST_SHOWS,
+  type TabCoverage,
+  type VerifiedManifestShow,
 } from './manifest-source';
 import type { ManifestCounts, ManifestEntry, ManifestRecord } from './parse-manifest-sheet';
 
-export type ManifestPreviewPayload = {
+export type ManifestShowPreview = {
   spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
-  tab: typeof MANIFEST_TAB;
-  sheetId: typeof MANIFEST_SHEET_ID;
-  range: typeof MANIFEST_RANGE;
+  tab: string;
+  sheetId: number;
+  range: string;
+  coverage: TabCoverage | null;
+  outsideColumnRows: number[];
+  teamLeadCell: string | null;
   counts: ManifestCounts;
   entries: ManifestEntry[];
+  showStart: string;
+  showEnd: string;
+};
+
+export type MissingShowPreview = {
+  tab: string;
+  sheetId: number;
+  reason: string;
+};
+
+export type ManifestPreviewPayload = {
+  spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
+  tab: string;
+  sheetId: number;
+  range: string;
+  coverage: TabCoverage | null;
+  outsideColumnRows: number[];
+  teamLeadCell: string | null;
+  counts: ManifestCounts;
+  entries: ManifestEntry[];
+  shows: ManifestShowPreview[];
+  missingShows: MissingShowPreview[];
 };
 
 const forbiddenKeys = new Set([
@@ -126,6 +151,75 @@ function parseEntry(value: unknown): ManifestEntry | null {
   return null;
 }
 
+function isReadRange(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Z]+1:[A-Z]+[1-9][0-9]*$/.test(value);
+}
+
+function parseCount(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    return null;
+  }
+  return value;
+}
+
+function parseCoverage(value: unknown): TabCoverage | null | undefined {
+  if (value == null) {
+    return null;
+  }
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const coverage = value as Record<string, unknown>;
+  const gridRows = coverage.gridRows === null ? null : parseCount(coverage.gridRows);
+  const gridColumns = coverage.gridColumns === null ? null : parseCount(coverage.gridColumns);
+  const requestedRows = parseCount(coverage.requestedRows);
+  const requestedColumns = parseCount(coverage.requestedColumns);
+  if (
+    (coverage.gridRows !== null && gridRows === null) ||
+    (coverage.gridColumns !== null && gridColumns === null) ||
+    requestedRows === null ||
+    requestedColumns === null ||
+    !isReadRange(coverage.requestedRange) ||
+    typeof coverage.complete !== 'boolean'
+  ) {
+    return undefined;
+  }
+  const complete =
+    coverage.complete === true &&
+    gridRows !== null &&
+    gridColumns !== null &&
+    requestedRows >= gridRows &&
+    requestedColumns >= gridColumns;
+  if (coverage.complete !== complete) {
+    return undefined;
+  }
+  return {
+    gridRows,
+    gridColumns,
+    requestedRows,
+    requestedColumns,
+    requestedRange: coverage.requestedRange,
+    complete,
+  };
+}
+
+function parseTeamLeadCell(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  return value.trim();
+}
+
+function parseOutsideRows(value: unknown): number[] | null {
+  if (value == null) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every((row) => typeof row === 'number' && Number.isInteger(row) && row >= 1)) {
+    return null;
+  }
+  return value;
+}
+
 function parseCounts(value: unknown): ManifestCounts | null {
   if (!value || typeof value !== 'object') {
     return null;
@@ -148,36 +242,137 @@ export function interpretManifestPreview(data: unknown): { status: 'ready'; prev
     return { status: 'invalid' };
   }
   const body = data as Record<string, unknown>;
-  if (
-    body.spreadsheetId !== MANIFEST_SPREADSHEET_ID ||
-    body.tab !== MANIFEST_TAB ||
-    body.sheetId !== MANIFEST_SHEET_ID ||
-    body.range !== MANIFEST_RANGE ||
-    !Array.isArray(body.entries)
-  ) {
+  if (body.spreadsheetId !== MANIFEST_SPREADSHEET_ID) {
     return { status: 'invalid' };
   }
-  const counts = parseCounts(body.counts);
-  if (!counts) {
-    return { status: 'invalid' };
-  }
-  const entries: ManifestEntry[] = [];
-  for (const entry of body.entries) {
-    const parsed = parseEntry(entry);
-    if (!parsed) {
-      return { status: 'invalid' };
+  if (Array.isArray(body.entries)) {
+    for (const entry of body.entries) {
+      if (!parseEntry(entry)) {
+        return { status: 'invalid' };
+      }
     }
-    entries.push(parsed);
+  }
+  const shows = Array.isArray(body.shows) ? parseShows(body.shows) : [];
+  const legacy = shows.length === 0 ? parseLegacyShow(body) : null;
+  const loaded = shows.length > 0 ? shows : legacy ? [legacy] : [];
+  if (loaded.length === 0) {
+    return { status: 'invalid' };
+  }
+  const first = loaded[0];
+  if (!first) {
+    return { status: 'invalid' };
   }
   return {
     status: 'ready',
     preview: {
       spreadsheetId: MANIFEST_SPREADSHEET_ID,
-      tab: MANIFEST_TAB,
-      sheetId: MANIFEST_SHEET_ID,
-      range: MANIFEST_RANGE,
-      counts,
-      entries,
+      tab: first.tab,
+      sheetId: first.sheetId,
+      range: first.range,
+      coverage: first.coverage,
+      outsideColumnRows: first.outsideColumnRows,
+      teamLeadCell: first.teamLeadCell,
+      counts: first.counts,
+      entries: first.entries,
+      shows: loaded,
+      missingShows: parseMissingShows(body.missingShows, loaded),
     },
   };
+}
+
+function verifiedShow(tab: unknown, sheetId: unknown): VerifiedManifestShow | null {
+  if (typeof tab !== 'string' || typeof sheetId !== 'number' || !Number.isInteger(sheetId)) {
+    return null;
+  }
+  return VERIFIED_MANIFEST_SHOWS.find((show) => show.title === tab && show.sheetId === sheetId) ?? null;
+}
+
+function parseLegacyShow(body: Record<string, unknown>): ManifestShowPreview | null {
+  const verified = verifiedShow(body.tab, body.sheetId);
+  if (!verified || !isReadRange(body.range) || !Array.isArray(body.entries)) {
+    return null;
+  }
+  const parsed = parseShowBody(body, verified);
+  return parsed;
+}
+
+function parseShows(value: unknown[]): ManifestShowPreview[] {
+  const shows: ManifestShowPreview[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const body = item as Record<string, unknown>;
+    const verified = verifiedShow(body.tab, body.sheetId);
+    if (!verified) {
+      continue;
+    }
+    const parsed = parseShowBody(body, verified);
+    if (parsed && !shows.some((show) => show.sheetId === parsed.sheetId)) {
+      shows.push(parsed);
+    }
+  }
+  return shows;
+}
+
+function parseShowBody(body: Record<string, unknown>, verified: VerifiedManifestShow): ManifestShowPreview | null {
+  if (!isReadRange(body.range) || !Array.isArray(body.entries)) {
+    return null;
+  }
+  const counts = parseCounts(body.counts);
+  const coverage = parseCoverage(body.coverage);
+  const outsideColumnRows = parseOutsideRows(body.outsideColumnRows);
+  if (!counts || coverage === undefined || !outsideColumnRows) {
+    return null;
+  }
+  const entries: ManifestEntry[] = [];
+  for (const entry of body.entries) {
+    const parsed = parseEntry(entry);
+    if (!parsed) {
+      return null;
+    }
+    entries.push(parsed);
+  }
+  return {
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    tab: verified.title,
+    sheetId: verified.sheetId,
+    range: body.range,
+    coverage,
+    outsideColumnRows,
+    teamLeadCell: parseTeamLeadCell(body.teamLeadCell),
+    counts,
+    entries,
+    showStart: verified.showStart,
+    showEnd: verified.showEnd,
+  };
+}
+
+function parseMissingShows(value: unknown, loaded: readonly ManifestShowPreview[]): MissingShowPreview[] {
+  const listed: MissingShowPreview[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!item || typeof item !== 'object') {
+        continue;
+      }
+      const row = item as Record<string, unknown>;
+      if (typeof row.tab !== 'string' || typeof row.sheetId !== 'number' || typeof row.reason !== 'string') {
+        continue;
+      }
+      if (!listed.some((show) => show.sheetId === row.sheetId)) {
+        listed.push({ tab: row.tab, sheetId: row.sheetId, reason: row.reason });
+      }
+    }
+  }
+  for (const verified of VERIFIED_MANIFEST_SHOWS) {
+    if (loaded.some((show) => show.sheetId === verified.sheetId) || listed.some((show) => show.sheetId === verified.sheetId)) {
+      continue;
+    }
+    listed.push({
+      tab: verified.title,
+      sheetId: verified.sheetId,
+      reason: 'The verified show was not in the spreadsheet read.',
+    });
+  }
+  return listed;
 }

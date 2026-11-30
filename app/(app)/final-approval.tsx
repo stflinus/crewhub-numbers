@@ -1,5 +1,5 @@
-import { GuardedUnavailable } from '../../components/unavailable-module';
+import { Redirect } from 'expo-router';
 
-export default function FinalApprovalScreen() {
-  return <GuardedUnavailable screen="final-approval" />;
+export default function FinalApprovalRedirect() {
+  return <Redirect href="/pay" />;
 }

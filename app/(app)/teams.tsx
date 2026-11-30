@@ -1,5 +1,5 @@
-import { GuardedUnavailable } from '../../components/unavailable-module';
+import { Redirect } from 'expo-router';
 
-export default function TeamsScreen() {
-  return <GuardedUnavailable screen="teams" />;
+export default function TeamsRedirect() {
+  return <Redirect href="/" />;
 }

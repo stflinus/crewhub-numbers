@@ -77,12 +77,21 @@ export type ManifestCounts = {
 export type ManifestGridPreview = {
   entries: ManifestEntry[];
   counts: ManifestCounts;
+  outsideColumnRows: number[];
+  teamLeadCell: string | null;
 };
+
+const TEAM_LEAD_ROW = 12;
+const TEAM_LEAD_COLUMN = 4;
 
 function cell(row: readonly unknown[], index: number): string {
   if (index >= PREVIEW_COLUMN_COUNT) {
     return '';
   }
+  return textAt(row, index);
+}
+
+function textAt(row: readonly unknown[], index: number): string {
   const value = row[index];
   if (typeof value === 'string') {
     return value.trim();
@@ -132,8 +141,18 @@ export function previewLogSummary(counts: ManifestCounts): string {
   return `records=${counts.records} sessions=${counts.sessionRows} headings=${counts.headingRows} headers=${counts.headerRows} blanks=${counts.blankRows}`;
 }
 
+function hasTextBeyondPreview(row: readonly unknown[]): boolean {
+  for (let index = PREVIEW_COLUMN_COUNT; index < row.length; index += 1) {
+    if (textAt(row, index) !== '') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseManifestGrid(rows: readonly (readonly unknown[])[]): ManifestGridPreview {
   const entries: ManifestEntry[] = [];
+  const outsideColumnRows: number[] = [];
   const counts: ManifestCounts = {
     headerRows: 0,
     blankRows: 0,
@@ -156,6 +175,9 @@ export function parseManifestGrid(rows: readonly (readonly unknown[])[]): Manife
     const bookingId = cell(row, 0);
     if (bookingId !== '' && !isBookingIdLabel(bookingId)) {
       counts.records += 1;
+      if (hasTextBeyondPreview(row)) {
+        outsideColumnRows.push(sourceRow);
+      }
       entries.push({
         kind: 'record',
         sourceRow,
@@ -197,5 +219,13 @@ export function parseManifestGrid(rows: readonly (readonly unknown[])[]): Manife
     entries.push({ kind: 'heading', sourceRow, text });
   });
 
-  return { entries, counts };
+  return { entries, counts, outsideColumnRows, teamLeadCell: teamLeadCell(rows) };
+}
+
+function teamLeadCell(rows: readonly (readonly unknown[])[]): string | null {
+  const row = rows[TEAM_LEAD_ROW - 1];
+  if (!row) {
+    return null;
+  }
+  return textAt(row, TEAM_LEAD_COLUMN);
 }

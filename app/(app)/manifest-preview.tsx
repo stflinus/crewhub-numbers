@@ -1,10 +1,5 @@
-import { ManifestPreview } from '../../components/manifest-preview';
-import { RoleScreen } from '../../components/role-screen';
+import { Redirect } from 'expo-router';
 
-export default function ManifestPreviewScreen() {
-  return (
-    <RoleScreen screen="manifest-preview">
-      <ManifestPreview />
-    </RoleScreen>
-  );
+export default function ManifestPreviewRedirect() {
+  return <Redirect href="/" />;
 }

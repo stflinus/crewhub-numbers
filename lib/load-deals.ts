@@ -10,16 +10,18 @@ export type DealLoad =
 type DealSource = Extract<AppScreen, 'my-deals' | 'team-deals' | 'all-deals'>;
 
 const dealReads = {
-  'my-deals': { fn: 'my_deals', view: 'ids' },
-  'team-deals': { fn: 'team_deals', view: 'ids' },
-  'all-deals': { fn: 'all_deals', view: 'names' },
+  'my-deals': 'my_deals',
+  'team-deals': 'team_deals',
+  'all-deals': 'all_deals',
 } as const;
 
 /** Loads one deal list. The database function accepts no employee or user id. */
-export async function loadDeals(source: DealSource): Promise<DealLoad> {
-  const read = dealReads[source];
+export async function loadDeals(
+  source: DealSource,
+  view: 'ids' | 'names',
+): Promise<DealLoad> {
   try {
-    const { data, error, status } = await supabase.rpc(read.fn);
+    const { data, error, status } = await supabase.rpc(dealReads[source]);
     if (error) {
       const kind = isNetworkFailure({
         message: error.message,
@@ -30,7 +32,7 @@ export async function loadDeals(source: DealSource): Promise<DealLoad> {
         : 'unavailable';
       return { state: 'error', kind };
     }
-    const payload = interpretDeals(data, read.view);
+    const payload = interpretDeals(data, view, source === 'all-deals' ? 'full' : 'basic');
     if (payload.status === 'invalid') {
       return { state: 'error', kind: 'unavailable' };
     }

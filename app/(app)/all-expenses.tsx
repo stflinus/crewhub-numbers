@@ -1,5 +1,5 @@
-import { GuardedUnavailable } from '../../components/unavailable-module';
+import { Redirect } from 'expo-router';
 
-export default function AllExpensesScreen() {
-  return <GuardedUnavailable screen="all-expenses" />;
+export default function AllExpensesRedirect() {
+  return <Redirect href="/expenses" />;
 }

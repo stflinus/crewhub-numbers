@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import fs from 'node:fs';
 
+import { attendedSalesmanTokens } from '../lib/manifest-preview-summary.ts';
+
 import {
   createServiceAccountAssertion,
   readServiceAccount,
@@ -9,13 +11,23 @@ import {
 import { interpretManifestPreview } from '../supabase/functions/_shared/interpret-manifest-preview.ts';
 import {
   canPreviewManifest,
+  classifyManifestBody,
+  dispatchManifestRequest,
+  readManifestImportAction,
+  readManifestPaySave,
+  resolveWrittenBooking,
   rolesFromCurrentEmployee,
   runManifestPreview,
+  serveManifestPreview,
   type PreviewLogStage,
 } from '../supabase/functions/_shared/manifest-preview-request.ts';
 import {
   findVerifiedManifestSheet,
   manifestValuesUrl,
+  matchVerifiedShows,
+  showDatesFromTitle,
+  tabCoverage,
+  VERIFIED_MANIFEST_SHOWS,
   MANIFEST_SHEET_ID,
   MANIFEST_SPREADSHEET_ID,
   MANIFEST_TAB,
@@ -101,6 +113,12 @@ assert.equal(records[0]?.confCxl, 'CXL');
 assert.equal(records[0]?.columnE, 'raw-e');
 assert.equal(records[0]?.firstName, 'SecretName');
 assert.equal(JSON.stringify(records).includes('ignore-me'), false);
+assert.deepEqual(parsed.outsideColumnRows, [2]);
+assert.equal(parsed.teamLeadCell, '');
+const leadGrid = Array.from({ length: 12 }, () => row());
+leadGrid[11] = row({ 4: ' Shane ' });
+assert.equal(parseManifestGrid(leadGrid).teamLeadCell, 'Shane');
+assert.equal(parseManifestGrid(leadGrid.slice(0, 11)).teamLeadCell, null);
 assert.equal(JSON.stringify(records).includes('paymentStatus'), false);
 assert.equal(JSON.stringify(records).includes('officeStatus'), false);
 assert.equal(JSON.stringify(records).includes('deed'), false);
@@ -159,13 +177,29 @@ assert.equal(
   ]),
   null,
 );
-const valuesUrl = manifestValuesUrl();
+const valuesUrl = manifestValuesUrl('A1:R1000');
 assert.equal(valuesUrl.includes(MANIFEST_SPREADSHEET_ID), true);
 assert.equal(valuesUrl.includes('FORMATTED_VALUE'), true);
 assert.equal(valuesUrl.includes('A1%3AR1000'), true);
 assert.equal(valuesUrl.includes(encodeURIComponent(`'${MANIFEST_TAB}'!A1:R1000`)), true);
 assert.equal(valuesUrl.includes('Master'), false);
 assert.equal(valuesUrl.includes('batchUpdate'), false);
+assert.equal(tabCoverage(1500, 26).complete, true);
+assert.equal(tabCoverage(1500, 26).requestedRange, 'A1:Z1500');
+assert.equal(tabCoverage(null, null).complete, false);
+assert.equal(tabCoverage(null, null).requestedRange, 'A1:R1000');
+assert.equal(tabCoverage(1000, 18).requestedRows >= 1000, true);
+assert.equal(tabCoverage(1000, 18).requestedColumns >= 18, true);
+assert.deepEqual(showDatesFromTitle('FL 11/18-11/19', 2026), { showStart: '2026-11-18', showEnd: '2026-11-19' });
+assert.deepEqual(showDatesFromTitle('TX 11/11-11/12', 2026), { showStart: '2026-11-11', showEnd: '2026-11-12' });
+assert.deepEqual(
+  VERIFIED_MANIFEST_SHOWS.map((show) => show.sheetId),
+  [388144267, 545821852],
+);
+assert.equal(
+  matchVerifiedShows([{ sheetId: 388144267, title: 'Master Copy', rowCount: null, columnCount: null }]).matched.length,
+  0,
+);
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -282,6 +316,68 @@ const methodResult = await getRequest.run('GET');
 assert.equal(methodResult.status, 405);
 assert.equal(getRequest.calls.length, 0);
 
+function allowedHeader(response: Response, name: string): string {
+  return response.headers.get(name) ?? '';
+}
+
+const preflightProbe = harness({});
+let preflightRan = false;
+const preflight = await serveManifestPreview('OPTIONS', async () => {
+  preflightRan = true;
+  return preflightProbe.run('OPTIONS');
+});
+assert.equal(preflightRan, false);
+assert.equal(preflightProbe.calls.length, 0);
+assert.equal(preflightProbe.logs.length, 0);
+assert.equal(preflight.status, 204);
+assert.equal(await preflight.text(), '');
+assert.equal(allowedHeader(preflight, 'access-control-allow-origin'), '*');
+assert.equal(allowedHeader(preflight, 'access-control-allow-methods'), 'POST, OPTIONS');
+assert.deepEqual(
+  allowedHeader(preflight, 'access-control-allow-headers').split(',').map((part) => part.trim()),
+  ['apikey', 'authorization', 'content-type', 'x-client-info'],
+);
+
+const authorizedPreview = harness({});
+const authorizedResponse = await serveManifestPreview('POST', () => authorizedPreview.run());
+assert.equal(authorizedResponse.status, 200);
+assert.equal(allowedHeader(authorizedResponse, 'access-control-allow-origin'), '*');
+assert.equal(allowedHeader(authorizedResponse, 'content-type'), 'application/json');
+assert.equal(authorizedPreview.calls.some((call) => call.url.includes('oauth2.googleapis.com')), true);
+assert.equal(
+  authorizedPreview.calls.filter((call) => call.url.includes('sheets.googleapis.com')).every((call) => call.method === 'GET'),
+  true,
+);
+
+const unauthorizedPreview = harness({});
+const unauthorizedResponse = await serveManifestPreview('POST', () => unauthorizedPreview.run('POST', null));
+assert.equal(unauthorizedResponse.status, 401);
+assert.equal(allowedHeader(unauthorizedResponse, 'access-control-allow-origin'), '*');
+assert.equal(allowedHeader(unauthorizedResponse, 'access-control-allow-methods'), 'POST, OPTIONS');
+assert.deepEqual(await unauthorizedResponse.json(), { error: 'sign_in_required' });
+assert.equal(unauthorizedPreview.calls.length, 0);
+
+const forbiddenPreview = harness({ roles: ['rep'] });
+const forbiddenResponse = await serveManifestPreview('POST', () => forbiddenPreview.run());
+assert.equal(forbiddenResponse.status, 403);
+assert.equal(allowedHeader(forbiddenResponse, 'access-control-allow-origin'), '*');
+assert.deepEqual(await forbiddenResponse.json(), { error: 'admin_required' });
+assert.equal(forbiddenPreview.calls.some((call) => call.url.includes('googleapis.com')), false);
+
+const methodResponse = await serveManifestPreview('GET', () => harness({}).run('GET'));
+assert.equal(methodResponse.status, 405);
+assert.equal(allowedHeader(methodResponse, 'access-control-allow-origin'), '*');
+
+const functionSource = fs.readFileSync(
+  new URL('../supabase/functions/manifest-preview/index.ts', import.meta.url),
+  'utf8',
+);
+const preflightCall = functionSource.indexOf('manifestPreviewPreflightResponse');
+const previewCall = functionSource.indexOf('dispatchManifestRequest({');
+assert.equal(preflightCall >= 0 && previewCall > preflightCall, true);
+assert.equal(functionSource.includes('request.text()'), true);
+assert.equal(functionSource.includes('--no-verify-jwt'), false);
+
 const signedOut = harness({});
 const signedOutResult = await signedOut.run('POST', null);
 assert.equal(signedOutResult.status, 401);
@@ -346,6 +442,68 @@ assert.equal(ready.calls[3]?.method, 'GET');
 assert.equal(ready.calls[3]?.url.includes('/values/'), true);
 assert.equal(ready.calls[3]?.url.includes('Master'), false);
 assert.equal(ready.logs.some((line) => line.startsWith('ready records=3')), true);
+const fullTab = harness({
+  metadata: {
+    sheets: [
+      {
+        properties: {
+          sheetId: MANIFEST_SHEET_ID,
+          title: MANIFEST_TAB,
+          gridProperties: { rowCount: 1500, columnCount: 26 },
+        },
+      },
+    ],
+  },
+});
+const fullTabResult = await fullTab.run();
+assert.equal(fullTabResult.status, 200);
+assert.equal(fullTab.calls.some((call) => decodeURIComponent(call.url).includes('A1:Z1500')), true);
+assert.equal(fullTab.calls.some((call) => call.url.includes('A1:R1000')), false);
+if (!('coverage' in fullTabResult.body)) {
+  assert.fail('expected tab coverage');
+}
+assert.equal(fullTabResult.body.coverage.complete, true);
+assert.equal(fullTabResult.body.coverage.gridRows, 1500);
+assert.equal(fullTabResult.body.coverage.gridColumns, 26);
+const bothShows = harness({
+  metadata: {
+    sheets: [
+      {
+        properties: {
+          sheetId: 388144267,
+          title: 'FL 11/18-11/19',
+          gridProperties: { rowCount: 40, columnCount: 18 },
+        },
+      },
+      {
+        properties: {
+          sheetId: 545821852,
+          title: 'TX 11/11-11/12',
+          gridProperties: { rowCount: 20, columnCount: 18 },
+        },
+      },
+    ],
+  },
+});
+const bothResult = await bothShows.run();
+assert.equal(bothResult.status, 200);
+const valueCalls = bothShows.calls.filter((call) => call.url.includes('/values/')).map((call) => decodeURIComponent(call.url));
+assert.equal(valueCalls.some((url) => url.includes("'FL 11/18-11/19'!A1:R40")), true);
+assert.equal(valueCalls.some((url) => url.includes("'TX 11/11-11/12'!A1:R20")), true);
+if (!('missingShows' in bothResult.body)) {
+  assert.fail('expected missing shows');
+}
+assert.equal(bothResult.body.missingShows.length, 0);
+if (!('shows' in bothResult.body)) {
+  assert.fail('expected shows');
+}
+assert.deepEqual(
+  bothResult.body.shows.map((show) => [show.tab, show.showStart, show.showEnd]),
+  [
+    ['FL 11/18-11/19', '2026-11-18', '2026-11-19'],
+    ['TX 11/11-11/12', '2026-11-11', '2026-11-12'],
+  ],
+);
 assert.equal(ready.logs.join(' ').includes('SecretName'), false);
 assert.equal(ready.logs.join(' ').includes('BEGIN PRIVATE KEY'), false);
 if (!('entries' in readyResult.body)) {
@@ -354,6 +512,30 @@ if (!('entries' in readyResult.body)) {
 assert.equal(JSON.stringify(readyResult.body).includes('BEGIN PRIVATE KEY'), false);
 const interpreted = interpretManifestPreview(readyResult.body);
 assert.equal(interpreted.status, 'ready');
+if (interpreted.status === 'ready') {
+  assert.equal(interpreted.preview.teamLeadCell, '');
+}
+const withoutLead = { ...readyResult.body } as { teamLeadCell?: unknown; shows?: unknown; missingShows?: unknown };
+delete withoutLead.teamLeadCell;
+delete withoutLead.shows;
+delete withoutLead.missingShows;
+const omittedLead = interpretManifestPreview(withoutLead);
+assert.equal(omittedLead.status, 'ready');
+if (omittedLead.status === 'ready') {
+  assert.equal(omittedLead.preview.teamLeadCell, null);
+}
+const invalidLead = interpretManifestPreview({
+  ...readyResult.body,
+  shows:
+    'shows' in readyResult.body
+      ? readyResult.body.shows.map((show, index) => (index === 0 ? { ...show, teamLeadCell: 12 } : show))
+      : [],
+});
+assert.equal(invalidLead.status, 'ready');
+if (invalidLead.status === 'ready') {
+  assert.equal(invalidLead.preview.teamLeadCell, null);
+  assert.equal(invalidLead.preview.entries.filter((entry) => entry.kind === 'record').length, 3);
+}
 if (interpreted.status === 'ready') {
   assert.equal(interpreted.preview.entries.filter((entry) => entry.kind === 'record').length, 3);
 }
@@ -368,6 +550,7 @@ assert.equal(
 
 for (const relativePath of [
   'lib/load-manifest-preview.ts',
+  'lib/manifest-preview-summary.ts',
   'components/manifest-preview.tsx',
   'app/(app)/manifest-preview.tsx',
 ]) {
@@ -376,5 +559,335 @@ for (const relativePath of [
   assert.equal(source.includes('private_key'), false);
   assert.equal(source.includes('console.log'), false);
 }
+
+function attendedRecord(showCode: string, salesman: string): ManifestRecord {
+  return {
+    kind: 'record',
+    sourceRow: 2,
+    sectionLabel: null,
+    bookingId: 'B-1',
+    firstName: '',
+    lastName: '',
+    email: '',
+    columnE: '',
+    cell: '',
+    location: '',
+    time: '',
+    resortName: '',
+    callerName: '',
+    team: '',
+    bookingDate: '',
+    confCxl: '',
+    showCode,
+    salesman,
+    salePrice: '',
+    popNqReason: '',
+    notes: '',
+  };
+}
+
+assert.deepEqual(
+  attendedSalesmanTokens([
+    attendedRecord('YES', ' Pat / Sam '),
+    attendedRecord('POP', 'Sam\\Ada'),
+    attendedRecord('NQ', 'Ada & Pat'),
+    attendedRecord('CXL', 'Skipped'),
+    attendedRecord('yes', 'Lower'),
+    attendedRecord('YES', '  /  '),
+    { kind: 'session', sourceRow: 1, label: 'Wednesday 3PM' },
+  ]),
+  ['Pat', 'Sam', 'Ada'],
+);
+
+const previewUi = fs.readFileSync(new URL('../components/manifest-preview.tsx', import.meta.url), 'utf8');
+assert.equal(previewUi.includes('attendedSalesmanTokens'), true);
+assert.equal(previewUi.includes('loadManifestPreview'), true);
+assert.equal(previewUi.includes('Row counts'), true);
+assert.equal(previewUi.includes('Salesman tokens'), true);
+assert.equal(previewUi.includes('YES, POP, and NQ'), true);
+assert.equal(previewUi.includes('apply_tour_import'), false);
+for (const contactLabel of ['Email', 'Cell', 'firstName', 'lastName', 'bookingId', 'Location', 'Caller']) {
+  assert.equal(previewUi.includes(contactLabel), false);
+}
+const previewScreen = fs.readFileSync(new URL('../app/(app)/manifest-preview.tsx', import.meta.url), 'utf8');
+assert.equal(previewScreen.includes('href="/"'), true);
+assert.equal(previewScreen.includes('components/manifest-preview'), false);
+assert.equal(previewScreen.includes('screen="manifest-preview"'), false);
+const previewLoad = fs.readFileSync(new URL('../lib/load-manifest-preview.ts', import.meta.url), 'utf8');
+assert.equal(previewLoad.includes("functions.invoke('manifest-preview'"), true);
+assert.equal(previewLoad.includes('body: {}'), true);
+
+const paySaveClient = fs.readFileSync(new URL('../lib/set-manifest-pay-inputs.ts', import.meta.url), 'utf8');
+assert.equal(paySaveClient.includes("functions.invoke('manifest-preview'"), true);
+assert.equal(paySaveClient.includes('rpc('), false);
+for (const forbidden of ['salePrice', 'showCode', 'salesmanText', 'salesman', 'category']) {
+  assert.equal(paySaveClient.includes(forbidden), false);
+}
+
+function payInputs(extra: Record<string, unknown> = {}) {
+  return {
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    sheetId: 388144267,
+    showName: 'FL 11/18-11/19',
+    bookingId: 'FL-100',
+    paidOffCount: 0,
+    mortgagedCount: 1,
+    creditCardPreauthorization: false,
+    checkOvernightedBeforeFriday: false,
+    rescissionCleared: false,
+    ...extra,
+  };
+}
+
+const floridaValues = {
+  values: [
+    header,
+    row({ 0: 'FL-100', 13: 'YES', 14: 'Shane / Roger', 15: '$6,400.00' }),
+    row({ 0: 'FL-220', 13: 'YES', 14: 'Shane', 15: '2200' }),
+  ],
+};
+const duplicateValues = {
+  values: [
+    header,
+    row({ 0: 'FL-100', 13: 'YES', 14: 'Shane / Roger', 15: '$6,400.00' }),
+    row({ 0: 'FL-100', 13: 'NQ', 14: 'Taylor', 15: '1.00' }),
+  ],
+};
+
+assert.equal(readManifestPaySave(payInputs({ salePrice: '1.00', showCode: 'NQ', salesmanText: 'Taylor' })).ok, false);
+assert.equal(classifyManifestBody('{}').status, 'preview');
+assert.equal(classifyManifestBody(JSON.stringify(payInputs())).status, 'save');
+assert.equal(resolveWrittenBooking([], 'FL-100').status, 'missing');
+assert.equal(
+  resolveWrittenBooking(
+    [
+      { kind: 'record', bookingId: 'FL-100', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '$6,400.00' },
+      { kind: 'record', bookingId: 'FL-100', showCode: 'NQ', salesman: 'Taylor', salePrice: '1.00' },
+    ],
+    'FL-100',
+  ).status,
+  'duplicate',
+);
+const resolved = resolveWrittenBooking(
+  [{ kind: 'record', bookingId: 'FL-100', showCode: 'YES', salesman: ' Shane / Roger ', salePrice: '$6,400.00' }],
+  'FL-100',
+);
+assert.deepEqual(resolved, { status: 'ready', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '6400.00' });
+
+function saveHarness(values: unknown, roles: readonly string[] = ['admin']) {
+  const calls: Call[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? init.body : '';
+    const authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    calls.push({ method, url, body, authorization });
+    if (url.endsWith('/rest/v1/rpc/current_employee')) {
+      return Response.json([{ roles }]);
+    }
+    if (url.endsWith('/rest/v1/rpc/set_manifest_pay_inputs')) {
+      return Response.json([{ manifest_id: '99999999-9999-4999-8999-999999999999' }]);
+    }
+    if (url.includes('oauth2.googleapis.com')) {
+      return Response.json({ access_token: 'ya29.test' });
+    }
+    if (url.includes('/values/')) {
+      return Response.json(values);
+    }
+    return Response.json({
+      sheets: [
+        {
+          properties: {
+            sheetId: 388144267,
+            title: 'FL 11/18-11/19',
+            gridProperties: { rowCount: 40, columnCount: 18 },
+          },
+        },
+      ],
+    });
+  };
+  return {
+    calls,
+    run(body: unknown) {
+      return dispatchManifestRequest({
+        method: 'POST',
+        authorization: 'Bearer user-token',
+        bodyText: JSON.stringify(body),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        serviceRoleKey: 'service-role-key',
+        serviceAccountJson: JSON.stringify({ client_email: 'preview@example.com', private_key: pem }),
+        fetchImpl,
+        log() {},
+        nowMs: 1_700_000_000_000,
+      });
+    },
+  };
+}
+
+const tampered = saveHarness(floridaValues);
+const tamperedResult = await tampered.run(payInputs({ salePrice: '1.00', showCode: 'NQ', salesman: 'Taylor' }));
+assert.equal(tamperedResult.status, 400);
+assert.equal(tamperedResult.body && 'error' in tamperedResult.body && tamperedResult.body.error, 'invalid_pay_inputs');
+assert.equal(tampered.calls.length, 0);
+
+const saved = saveHarness(floridaValues);
+const savedResult = await saved.run(payInputs());
+assert.equal(savedResult.status, 200);
+assert.deepEqual(savedResult.body, { manifestId: '99999999-9999-4999-8999-999999999999' });
+assert.equal(saved.calls.filter((call) => call.url.includes('sheets.googleapis.com')).every((call) => call.method === 'GET'), true);
+assert.equal(saved.calls[0]?.authorization, 'Bearer user-token');
+const storedCall = saved.calls.find((call) => call.url.endsWith('/rest/v1/rpc/set_manifest_pay_inputs'));
+assert.equal(storedCall?.authorization, 'Bearer service-role-key');
+const storedBody = JSON.parse(storedCall?.body ?? '{}') as Record<string, unknown>;
+assert.equal(storedBody.sale_price, '6400.00');
+assert.equal(storedBody.show_code, 'YES');
+assert.equal(storedBody.salesman_text, 'Shane / Roger');
+assert.equal(storedBody.booking_id, 'FL-100');
+assert.equal(JSON.stringify(storedBody).includes('Taylor'), false);
+assert.equal(JSON.stringify(storedBody).includes('1.00'), false);
+assert.equal(JSON.stringify(storedBody).includes('NQ'), false);
+
+const absent = saveHarness(floridaValues);
+const absentResult = await absent.run(payInputs({ bookingId: 'FL-404' }));
+assert.equal(absentResult.status, 422);
+assert.equal(absentResult.body && 'error' in absentResult.body && absentResult.body.error, 'booking_not_found');
+assert.equal(absent.calls.some((call) => call.url.includes('set_manifest_pay_inputs')), false);
+
+const duplicate = saveHarness(duplicateValues);
+const duplicateResult = await duplicate.run(payInputs());
+assert.equal(duplicateResult.status, 422);
+assert.equal(duplicateResult.body && 'error' in duplicateResult.body && duplicateResult.body.error, 'booking_duplicate');
+assert.equal(duplicate.calls.some((call) => call.url.includes('set_manifest_pay_inputs')), false);
+
+const supportSave = saveHarness(floridaValues, ['support']);
+const supportResult = await supportSave.run(payInputs());
+assert.equal(supportResult.status, 403);
+assert.equal(supportSave.calls.some((call) => call.url.includes('googleapis.com')), false);
+assert.equal(supportSave.calls.some((call) => call.url.includes('set_manifest_pay_inputs')), false);
+
+const importClient = fs.readFileSync(new URL('../lib/import-manifest-deals.ts', import.meta.url), 'utf8');
+assert.equal(importClient.includes("action: 'import-written-deals'"), true);
+assert.equal(importClient.includes('salePrice'), false);
+assert.equal(importClient.includes('salesman'), false);
+assert.equal(readManifestImportAction({ action: 'import-written-deals' }), true);
+assert.equal(readManifestImportAction({ action: 'import-written-deals', salePrice: '1.00' }), false);
+assert.equal(classifyManifestBody(JSON.stringify({ action: 'import-written-deals', salesman: 'Taylor' })).status, 'invalid');
+
+function importHarness(florida: unknown, texas: unknown, roles: readonly string[] = ['admin']) {
+  const calls: Call[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? init.body : '';
+    const authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    calls.push({ method, url, body, authorization });
+    if (url.endsWith('/rest/v1/rpc/current_employee')) {
+      return Response.json([{ roles }]);
+    }
+    if (url.endsWith('/rest/v1/rpc/import_verified_manifest_deals')) {
+      const payload = JSON.parse(body) as { payload?: { shows?: { sheetId?: number; records?: unknown[] }[] } };
+      const shows = payload.payload?.shows ?? [];
+      return Response.json(
+        shows.map((show) => ({
+          sheet_id: show.sheetId,
+          deal_count: show.records?.length ?? 0,
+          sale_cents: show.sheetId === 388144267 ? 640000 : 0,
+        })),
+      );
+    }
+    if (url.includes('oauth2.googleapis.com')) {
+      return Response.json({ access_token: 'ya29.test' });
+    }
+    if (url.includes('/values/')) {
+      const decoded = decodeURIComponent(url);
+      return Response.json(decoded.includes('TX 11/11-11/12') ? texas : florida);
+    }
+    return Response.json({
+      sheets: [
+        {
+          properties: {
+            sheetId: 388144267,
+            title: 'FL 11/18-11/19',
+            gridProperties: { rowCount: 40, columnCount: 18 },
+          },
+        },
+        {
+          properties: {
+            sheetId: 545821852,
+            title: 'TX 11/11-11/12',
+            gridProperties: { rowCount: 20, columnCount: 18 },
+          },
+        },
+      ],
+    });
+  };
+  return {
+    calls,
+    run(body: unknown) {
+      return dispatchManifestRequest({
+        method: 'POST',
+        authorization: 'Bearer user-token',
+        bodyText: JSON.stringify(body),
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        serviceRoleKey: 'service-role-key',
+        serviceAccountJson: JSON.stringify({ client_email: 'preview@example.com', private_key: pem }),
+        fetchImpl,
+        log() {},
+        nowMs: 1_700_000_000_000,
+      });
+    },
+  };
+}
+
+const floridaWritten = {
+  values: [
+    header,
+    row({ 0: 'FL-100', 1: 'Pat', 2: 'Client', 13: 'YES', 14: 'Shane / Roger', 15: '$6,400.00' }),
+    row({ 0: 'FL-CONF', 13: 'CONF', 14: 'Taylor', 15: '1.00' }),
+  ],
+};
+const texasEmpty = { values: [header] };
+const floridaDuplicate = {
+  values: [
+    header,
+    row({ 0: 'FL-100', 13: 'YES', 14: 'Shane / Roger', 15: '$6,400.00' }),
+    row({ 0: 'FL-100', 13: 'NQ', 14: 'Taylor', 15: '1.00' }),
+  ],
+};
+
+const tamperedImport = importHarness(floridaWritten, texasEmpty);
+const tamperedImportResult = await tamperedImport.run({ action: 'import-written-deals', salePrice: '1.00', showCode: 'NQ', salesman: 'Taylor' });
+assert.equal(tamperedImportResult.status, 400);
+assert.equal(tamperedImport.calls.length, 0);
+
+const imported = importHarness(floridaWritten, texasEmpty);
+const importedResult = await imported.run({ action: 'import-written-deals' });
+assert.equal(importedResult.status, 200);
+assert.deepEqual(importedResult.body, { dealCount: 1, saleCents: 640000 });
+assert.equal(imported.calls.filter((call) => call.url.includes('sheets.googleapis.com')).every((call) => call.method === 'GET'), true);
+const importCall = imported.calls.find((call) => call.url.endsWith('/rest/v1/rpc/import_verified_manifest_deals'));
+assert.equal(importCall?.authorization, 'Bearer service-role-key');
+const importBody = JSON.parse(importCall?.body ?? '{}') as {
+  payload?: { shows?: { records?: { salePrice?: string; salesman?: string; showCode?: string }[] }[] };
+};
+const importedRecord = importBody.payload?.shows?.[0]?.records?.[0];
+assert.equal(importedRecord?.salePrice, '6400.00');
+assert.equal(importedRecord?.showCode, 'YES');
+assert.equal(importedRecord?.salesman, 'Shane / Roger');
+assert.equal(JSON.stringify(importBody).includes('Taylor'), false);
+assert.equal(JSON.stringify(importBody).includes('1.00'), false);
+
+const duplicateImport = importHarness(floridaDuplicate, texasEmpty);
+const duplicateImportResult = await duplicateImport.run({ action: 'import-written-deals' });
+assert.equal(duplicateImportResult.status, 422);
+assert.equal(duplicateImportResult.body && 'error' in duplicateImportResult.body && duplicateImportResult.body.error, 'booking_duplicate');
+assert.equal(duplicateImport.calls.some((call) => call.url.includes('import_verified_manifest_deals')), false);
+
+const supportImport = importHarness(floridaWritten, texasEmpty, ['support']);
+const supportImportResult = await supportImport.run({ action: 'import-written-deals' });
+assert.equal(supportImportResult.status, 403);
+assert.equal(supportImport.calls.some((call) => call.url.includes('googleapis.com')), false);
 
 console.log('manifest_preview_checks_passed');

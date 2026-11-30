@@ -1,0 +1,651 @@
+import type { TabCoverage } from '../supabase/functions/_shared/manifest-source';
+import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet';
+
+export type Rational = { n: number; d: number };
+
+export type MetricGroup = {
+  tours: Rational;
+  yesTours: Rational;
+  popTours: Rational;
+  nqTours: Rational;
+  deals: Rational;
+  yesDeals: Rational;
+  popDeals: Rational;
+  nqDeals: Rational;
+  sales: Rational;
+};
+
+export type UnavailableMetric = {
+  name: string;
+  needs: string;
+};
+
+export const unavailableReportMetrics: readonly UnavailableMetric[] = [
+  {
+    name: 'Cancellation percentage',
+    needs: 'An office Canceled status. CONF/CXL is the source appointment value.',
+  },
+  {
+    name: 'Pending count',
+    needs: 'An office Pending status. This demo counts every valid written deal as paid.',
+  },
+  {
+    name: 'Amount collected',
+    needs: 'Money collected. AMOUNT is the sale price.',
+  },
+  {
+    name: 'Late payment',
+    needs: 'A late-payment flag. The manifest does not have one.',
+  },
+  {
+    name: 'Deed, loan, and PAC',
+    needs: 'Deed count and loan fields. The unexplained mr flag is ignored.',
+  },
+  {
+    name: 'Payment method',
+    needs: 'A payment method. The manifest does not have one.',
+  },
+  {
+    name: 'Presenter and director totals',
+    needs: 'Presenter and director columns. The salesman cell is the rep.',
+  },
+];
+
+export type ConfirmedRoadTeam = {
+  sourceName: string;
+  teamId: string;
+  teamName: string;
+};
+
+export type ReportException = {
+  sourceRow: number;
+  bookingId: string;
+  reason: string;
+  salesCents: number;
+  sheetId?: number;
+};
+
+export type ShowTaggedRecord = ManifestRecord & {
+  spreadsheetId?: string;
+  sheetId?: number;
+  showName?: string;
+  showStart?: string | null;
+  showEnd?: string | null;
+};
+
+export type ShowSelection = 'combined' | 'ytd' | number;
+
+export type MissingShow = {
+  tab: string;
+  sheetId: number;
+  reason: string;
+};
+
+export type RepCredit = MetricGroup & { name: string };
+
+export type ShowReport = {
+  reconciliation: {
+    tours: number;
+    deals: number;
+    salesCents: number;
+    yesTours: number;
+    popTours: number;
+    nqTours: number;
+    allocatedSalesCents: number;
+    unallocatedSalesCents: number;
+  };
+  selected: MetricGroup;
+  reps: RepCredit[];
+  repNames: string[];
+  teams: ConfirmedRoadTeam[];
+  exceptions: ReportException[];
+  includedShows: string[];
+};
+
+const integer: Rational = { n: 0, d: 1 };
+
+function gcd(left: number, right: number): number {
+  let a = Math.abs(left);
+  let b = Math.abs(right);
+  while (b !== 0) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a || 1;
+}
+
+export function reduceRational(numerator: number, denominator: number): Rational {
+  const divisor = gcd(numerator, denominator);
+  const sign = denominator < 0 ? -1 : 1;
+  return { n: (sign * numerator) / divisor, d: (sign * denominator) / divisor };
+}
+
+export function addRational(left: Rational, right: Rational): Rational {
+  return reduceRational(left.n * right.d + right.n * left.d, left.d * right.d);
+}
+
+export function salePriceCents(source: string): number | null {
+  const trimmed = source.trim();
+  if (!/^\$?([0-9]{1,3}(,[0-9]{3})+|[0-9]+)(\.[0-9]{1,2})?$/.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.replace(/^\$/, '').replace(/,/g, '');
+  const [whole, fraction = ''] = normalized.split('.');
+  const cents = Number(whole) * 100 + Number((fraction + '00').slice(0, 2));
+  if (!Number.isSafeInteger(cents) || cents <= 0) {
+    return null;
+  }
+  return cents;
+}
+
+type TokenRead = {
+  tokens: string[];
+  problem: 'blank' | 'empty' | 'duplicate' | 'more-than-four' | null;
+};
+
+export function readSalesmanTokens(source: string): TokenRead {
+  if (source.trim() === '') {
+    return { tokens: [], problem: 'blank' };
+  }
+  const tokens = source.split(/[/\\&]/).map((part) => part.trim());
+  if (tokens.some((token) => token === '')) {
+    return { tokens: tokens.filter((token) => token !== ''), problem: 'empty' };
+  }
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (seen.has(token)) {
+      return { tokens, problem: 'duplicate' };
+    }
+    seen.add(token);
+  }
+  if (tokens.length > 4) {
+    return { tokens, problem: 'more-than-four' };
+  }
+  return { tokens, problem: null };
+}
+
+function emptyGroup(): MetricGroup {
+  return {
+    tours: integer,
+    yesTours: integer,
+    popTours: integer,
+    nqTours: integer,
+    deals: integer,
+    yesDeals: integer,
+    popDeals: integer,
+    nqDeals: integer,
+    sales: integer,
+  };
+}
+
+function addMetric(
+  group: MetricGroup,
+  showCode: 'YES' | 'POP' | 'NQ',
+  tours: Rational,
+  deals: Rational,
+  sales: Rational,
+): MetricGroup {
+  const next: MetricGroup = {
+    tours: addRational(group.tours, tours),
+    yesTours: group.yesTours,
+    popTours: group.popTours,
+    nqTours: group.nqTours,
+    deals: addRational(group.deals, deals),
+    yesDeals: group.yesDeals,
+    popDeals: group.popDeals,
+    nqDeals: group.nqDeals,
+    sales: addRational(group.sales, sales),
+  };
+  if (showCode === 'YES') {
+    next.yesTours = addRational(group.yesTours, tours);
+    next.yesDeals = addRational(group.yesDeals, deals);
+  } else if (showCode === 'POP') {
+    next.popTours = addRational(group.popTours, tours);
+    next.popDeals = addRational(group.popDeals, deals);
+  } else {
+    next.nqTours = addRational(group.nqTours, tours);
+    next.nqDeals = addRational(group.nqDeals, deals);
+  }
+  return next;
+}
+
+export function averageWrittenSale(group: MetricGroup): Rational | null {
+  if (group.deals.n === 0) {
+    return null;
+  }
+  return reduceRational(group.sales.n * group.deals.d, group.sales.d * group.deals.n);
+}
+
+function repAllowed(
+  name: string,
+  rep: string | null,
+  teamId: string | null,
+  teamsByName: ReadonlyMap<string, ConfirmedRoadTeam>,
+): boolean {
+  if (rep !== null && name !== rep) {
+    return false;
+  }
+  if (teamId === null) {
+    return true;
+  }
+  return teamsByName.get(name)?.teamId === teamId;
+}
+
+export function reportAsOf(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function showInYearToDate(showStart: string, asOf: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(showStart) || !/^\d{4}-\d{2}-\d{2}$/.test(asOf)) {
+    return false;
+  }
+  return showStart >= `${asOf.slice(0, 4)}-01-01` && showStart <= asOf;
+}
+
+export const UNASSIGNED_CALL_CENTER_TEAM = 'Unassigned';
+
+export type CallCenterMetrics = {
+  confirmed: number;
+  shown: number;
+  yes: number;
+  pop: number;
+  nq: number;
+  purchases: number;
+};
+
+export function callCenterTeamName(team: string): string {
+  const trimmed = team.trim();
+  return trimmed === '' ? UNASSIGNED_CALL_CENTER_TEAM : trimmed;
+}
+
+export function isConfirmedAppointment(confCxl: string): boolean {
+  return confCxl.trim() === 'CONF';
+}
+
+export function callCenterShowRate(metrics: CallCenterMetrics): string | null {
+  if (metrics.confirmed === 0) {
+    return null;
+  }
+  return formatPercent({ n: metrics.shown, d: 1 }, { n: metrics.confirmed, d: 1 });
+}
+
+export function callCenterShare(part: number, shown: number): string | null {
+  if (shown === 0) {
+    return null;
+  }
+  return formatPercent({ n: part, d: 1 }, { n: shown, d: 1 });
+}
+
+export function buildCallCenterReport(input: {
+  records: readonly ShowTaggedRecord[];
+  showSelection?: ShowSelection;
+  asOf?: string;
+  team?: string | null;
+}): { teamNames: string[]; selected: CallCenterMetrics; includedShows: string[] } {
+  const selection = input.showSelection ?? 'ytd';
+  const asOf = input.asOf ?? '2026-11-29';
+  const included = input.records.filter((record) => includeRecord(record, selection, asOf));
+  const names = new Set<string>();
+  const showNames = new Set<string>();
+  const selected: CallCenterMetrics = { confirmed: 0, shown: 0, yes: 0, pop: 0, nq: 0, purchases: 0 };
+  for (const record of included) {
+    if (typeof record.showName === 'string' && record.showName !== '') {
+      showNames.add(record.showName);
+    }
+    const team = callCenterTeamName(record.team);
+    names.add(team);
+    if (input.team != null && team !== input.team) {
+      continue;
+    }
+    if (isConfirmedAppointment(record.confCxl)) {
+      selected.confirmed += 1;
+    }
+    if (record.showCode === 'YES') {
+      selected.yes += 1;
+    } else if (record.showCode === 'POP') {
+      selected.pop += 1;
+    } else if (record.showCode === 'NQ') {
+      selected.nq += 1;
+    } else {
+      continue;
+    }
+    if (salePriceCents(record.salePrice) !== null) {
+      selected.purchases += 1;
+    }
+  }
+  selected.shown = selected.yes + selected.pop + selected.nq;
+  const teamNames = [...names].filter((name) => name !== UNASSIGNED_CALL_CENTER_TEAM).sort((left, right) => left.localeCompare(right));
+  if (names.has(UNASSIGNED_CALL_CENTER_TEAM)) {
+    teamNames.push(UNASSIGNED_CALL_CENTER_TEAM);
+  }
+  return {
+    teamNames,
+    selected,
+    includedShows: [...showNames].sort((left, right) => left.localeCompare(right)),
+  };
+}
+
+export function teamLeadName(cell: unknown): { name: string | null; problem: 'missing' | 'ambiguous' | null } {
+  if (typeof cell !== 'string' || cell.trim() === '') {
+    return { name: null, problem: 'missing' };
+  }
+  const parsed = readSalesmanTokens(cell);
+  if (parsed.problem !== null || parsed.tokens.length !== 1) {
+    return { name: null, problem: 'ambiguous' };
+  }
+  return { name: parsed.tokens[0] ?? null, problem: null };
+}
+
+function includeRecord(record: ShowTaggedRecord, selection: ShowSelection, asOf: string): boolean {
+  if (selection === 'combined') {
+    return true;
+  }
+  if (typeof selection === 'number') {
+    return record.sheetId === selection;
+  }
+  return typeof record.showStart === 'string' && showInYearToDate(record.showStart, asOf);
+}
+
+export function buildShowReport(input: {
+  records: readonly ShowTaggedRecord[];
+  mappings: readonly ConfirmedRoadTeam[];
+  rep: string | null;
+  teamId: string | null;
+  teamLeadCell?: unknown;
+  teamLeads?: Readonly<Record<number, unknown>>;
+  showSelection?: ShowSelection;
+  asOf?: string;
+  missingShows?: readonly MissingShow[];
+  outsideColumnRows: readonly number[];
+  coverage: TabCoverage | null;
+  coverages?: readonly { showName: string; coverage: TabCoverage | null }[];
+}): ShowReport {
+  const teamsByName = new Map<string, ConfirmedRoadTeam>();
+  for (const mapping of input.mappings) {
+    if (teamsByName.has(mapping.sourceName)) {
+      teamsByName.delete(mapping.sourceName);
+      continue;
+    }
+    teamsByName.set(mapping.sourceName, mapping);
+  }
+
+  const exceptions: ReportException[] = [];
+  const selection = input.showSelection ?? 'combined';
+  const asOf = input.asOf ?? '2026-11-29';
+  const included = input.records.filter((record) => includeRecord(record, selection, asOf));
+  const includedShows = [
+    ...new Set(included.map((record) => record.showName).filter((name): name is string => typeof name === 'string' && name !== '')),
+  ].sort((left, right) => left.localeCompare(right));
+  if (selection === 'ytd') {
+    const undated = new Set<string>();
+    for (const record of input.records) {
+      if (typeof record.showStart !== 'string') {
+        undated.add(record.showName && record.showName !== '' ? record.showName : 'A loaded show');
+      }
+    }
+    for (const name of undated) {
+      exceptions.push({
+        sourceRow: 0,
+        bookingId: '',
+        reason: `${name} has no show date. It stays out of YTD.`,
+        salesCents: 0,
+      });
+    }
+  }
+  for (const missing of input.missingShows ?? []) {
+    exceptions.push({
+      sourceRow: 0,
+      bookingId: '',
+      sheetId: missing.sheetId,
+      reason: `${missing.tab} is not in this read. ${missing.reason}`,
+      salesCents: 0,
+    });
+  }
+  const leadCells = new Map<string, unknown>();
+  if (input.teamLeads) {
+    for (const record of included) {
+      const key = record.sheetId === undefined ? '' : String(record.sheetId);
+      if (!leadCells.has(key)) {
+        leadCells.set(key, record.sheetId === undefined ? input.teamLeadCell : input.teamLeads[record.sheetId]);
+      }
+    }
+  } else {
+    leadCells.set('', input.teamLeadCell);
+  }
+  const leadByKey = new Map<string, { name: string | null; problem: 'missing' | 'ambiguous' | null }>();
+  for (const [key, cell] of leadCells) {
+    const lead = teamLeadName(cell);
+    leadByKey.set(key, lead);
+    const showName = included.find((record) => String(record.sheetId ?? '') === key)?.showName;
+    const prefix = showName ? `${showName}: ` : '';
+    if (lead.problem === 'missing') {
+      exceptions.push({
+        sourceRow: 12,
+        bookingId: '',
+        sheetId: key === '' ? undefined : Number(key),
+        reason:
+          typeof cell === 'string'
+            ? `${prefix}Team lead cell E12 is empty. Blank salesman rows stay in the show total.`
+            : `${prefix}Team lead cell E12 is not in this read. Blank salesman rows stay in the show total.`,
+        salesCents: 0,
+      });
+    } else if (lead.problem === 'ambiguous') {
+      exceptions.push({
+        sourceRow: 12,
+        bookingId: '',
+        sheetId: key === '' ? undefined : Number(key),
+        reason: `${prefix}Team lead cell E12 does not name one lead. Blank salesman rows stay in the show total.`,
+        salesCents: 0,
+      });
+    }
+  }
+  const repTotals = new Map<string, RepCredit>();
+  const names = new Set<string>();
+  let tours = 0;
+  let deals = 0;
+  let salesCents = 0;
+  let yesTours = 0;
+  let popTours = 0;
+  let nqTours = 0;
+  let allocatedSalesCents = 0;
+  let selected = emptyGroup();
+
+  const ensureRep = (name: string): RepCredit => {
+    const existing = repTotals.get(name);
+    if (existing) {
+      return existing;
+    }
+    const created = { name, ...emptyGroup() };
+    repTotals.set(name, created);
+    return created;
+  };
+
+  for (const record of included) {
+    if (record.showCode !== 'YES' && record.showCode !== 'POP' && record.showCode !== 'NQ') {
+      continue;
+    }
+    const showCode = record.showCode;
+    const lead = leadByKey.get(String(record.sheetId ?? '')) ?? { name: null, problem: 'missing' as const };
+    const price = salePriceCents(record.salePrice);
+    const sales = price ?? 0;
+    const deal = price !== null;
+    const parsed = readSalesmanTokens(record.salesman);
+    for (const token of parsed.tokens) {
+      names.add(token);
+    }
+    tours += 1;
+    deals += deal ? 1 : 0;
+    salesCents += sales;
+    if (showCode === 'YES') {
+      yesTours += 1;
+    } else if (showCode === 'POP') {
+      popTours += 1;
+    } else {
+      nqTours += 1;
+    }
+
+    const creditedToLead = parsed.problem === 'blank' && lead.name !== null;
+    const allocated = (parsed.problem === null && parsed.tokens.length > 0) || creditedToLead;
+    if (!allocated) {
+      const reason =
+        parsed.problem === 'blank'
+          ? 'No participating rep. This row stays in the show total.'
+          : parsed.problem === 'empty'
+            ? 'A salesman separator produced an empty name. This sale stays in the show total.'
+            : parsed.problem === 'duplicate'
+              ? 'A salesman name is repeated in the cell. This sale stays in the show total.'
+              : 'More than four salesman names. This sale stays in the show total.';
+      exceptions.push({
+        sourceRow: record.sourceRow,
+        bookingId: record.bookingId,
+        reason,
+        salesCents: sales,
+      });
+    } else {
+      allocatedSalesCents += sales;
+      const namesOnRow = creditedToLead && lead.name !== null ? [lead.name] : parsed.tokens;
+      const share = namesOnRow.length;
+      for (const name of namesOnRow) {
+        names.add(name);
+        const tourShare = reduceRational(1, share);
+        const dealShare = deal ? tourShare : integer;
+        const saleShare = reduceRational(sales, share);
+        if (repAllowed(name, null, input.teamId, teamsByName)) {
+          const credit = ensureRep(name);
+          const next = addMetric(credit, showCode, tourShare, dealShare, saleShare);
+          Object.assign(credit, next, { name });
+        }
+        if (repAllowed(name, input.rep, input.teamId, teamsByName)) {
+          selected = addMetric(selected, showCode, tourShare, dealShare, saleShare);
+        }
+      }
+    }
+
+    if (!allocated && input.rep === null && input.teamId === null) {
+      selected = addMetric(selected, showCode, reduceRational(1, 1), deal ? reduceRational(1, 1) : integer, reduceRational(sales, 1));
+    }
+  }
+
+  for (const sourceRow of input.outsideColumnRows) {
+    exceptions.push({
+      sourceRow,
+      bookingId: '',
+      reason: 'A value outside columns A–R was read. Written sales stay in the show total.',
+      salesCents: 0,
+    });
+  }
+  if (input.coverages) {
+    for (const item of input.coverages) {
+      if (item.coverage !== null && item.coverage.complete) {
+        continue;
+      }
+      const size =
+        item.coverage?.gridRows && item.coverage.gridColumns
+          ? ` The tab is ${item.coverage.gridRows} rows by ${item.coverage.gridColumns} columns.`
+          : ' The hosted read did not report the tab size.';
+      exceptions.push({
+        sourceRow: 0,
+        bookingId: '',
+        reason: `${item.showName}: the read is not confirmed to cover the whole tab.${size} Totals below use the rows that were returned.`,
+        salesCents: 0,
+      });
+    }
+  } else if (input.coverage === null || !input.coverage.complete) {
+    const size =
+      input.coverage?.gridRows && input.coverage.gridColumns
+        ? ` The tab is ${input.coverage.gridRows} rows by ${input.coverage.gridColumns} columns.`
+        : ' The hosted read did not report the tab size.';
+    exceptions.push({
+      sourceRow: 0,
+      bookingId: '',
+      reason: `The read is not confirmed to cover the whole tab.${size} Totals below use the rows that were returned.`,
+      salesCents: 0,
+    });
+  }
+
+  const visibleReps = [...repTotals.values()]
+    .filter((rep) => repAllowed(rep.name, input.rep, input.teamId, teamsByName))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  const teamNames = new Map<string, ConfirmedRoadTeam>();
+  for (const name of names) {
+    const mapping = teamsByName.get(name);
+    if (mapping) {
+      teamNames.set(mapping.teamId, mapping);
+    }
+  }
+
+  return {
+    reconciliation: {
+      tours,
+      deals,
+      salesCents,
+      yesTours,
+      popTours,
+      nqTours,
+      allocatedSalesCents,
+      unallocatedSalesCents: salesCents - allocatedSalesCents,
+    },
+    selected,
+    reps: visibleReps,
+    repNames: [...names].sort((left, right) => left.localeCompare(right)),
+    teams: [...teamNames.values()].sort((left, right) => left.teamName.localeCompare(right.teamName)),
+    exceptions,
+    includedShows,
+  };
+}
+
+export function formatCents(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const absolute = Math.abs(cents);
+  const dollars = Math.floor(absolute / 100);
+  const remainder = String(absolute % 100).padStart(2, '0');
+  return `${sign}$${String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${remainder}`;
+}
+
+export function formatRational(value: Rational): string {
+  if (value.d === 1) {
+    return String(value.n);
+  }
+  return `${value.n}/${value.d}`;
+}
+
+function roundRationalToCents(value: Rational): number {
+  if (value.d === 0) {
+    return 0;
+  }
+  const negative = value.n < 0 !== value.d < 0;
+  const numerator = Math.abs(value.n);
+  const denominator = Math.abs(value.d);
+  const quotient = Math.floor(numerator / denominator);
+  const remainder = numerator % denominator;
+  const rounded = remainder * 2 >= denominator ? quotient + 1 : quotient;
+  return negative ? -rounded : rounded;
+}
+
+export function formatRationalCents(value: Rational): string {
+  return formatCents(roundRationalToCents(value));
+}
+
+export function selectionTitle(showName: string, rep: string | null, teamName: string | null): string {
+  const parts = [rep, teamName].filter((part): part is string => part !== null && part !== '');
+  if (parts.length === 0) {
+    return showName;
+  }
+  return `${parts.join(' — ')} — ${showName}`;
+}
+
+export function formatPercent(part: Rational, whole: Rational): string {
+  if (whole.n === 0) {
+    return '—';
+  }
+  const numerator = part.n * whole.d;
+  const denominator = part.d * whole.n;
+  const scaled = Math.round((numerator * 10000) / denominator);
+  const negative = scaled < 0;
+  const absolute = Math.abs(scaled);
+  const hundredths = String(absolute % 100).padStart(2, '0');
+  return `${negative ? '-' : ''}${Math.floor(absolute / 100)}.${hundredths}%`;
+}

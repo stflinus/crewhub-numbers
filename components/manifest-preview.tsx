@@ -1,70 +1,22 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text } from 'react-native';
 
+import { attendedSalesmanTokens } from '../lib/manifest-preview-summary';
 import { loadManifestPreview } from '../lib/load-manifest-preview';
-import type { ManifestEntry, ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet';
+import type { ManifestCounts } from '../supabase/functions/_shared/parse-manifest-sheet';
 
 type PreviewState =
   | { status: 'loading' }
-  | { status: 'ready'; entries: readonly ManifestEntry[] }
+  | { status: 'ready'; counts: ManifestCounts; tokens: readonly string[] }
   | { status: 'error'; message: string };
 
-function detail(label: string, value: string) {
-  if (value === '') {
-    return null;
-  }
-  return (
-    <Text key={label} style={styles.detail}>
-      {label}: {value}
-    </Text>
-  );
-}
-
-function RecordBlock({ record }: { record: ManifestRecord }) {
-  const name = [record.firstName, record.lastName].filter((part) => part !== '').join(' ');
-  return (
-    <View style={styles.record}>
-      <Text style={styles.meta}>Source row {record.sourceRow}</Text>
-      <Text style={styles.booking}>Booking ID {record.bookingId}</Text>
-      {name !== '' ? <Text style={styles.name}>{name}</Text> : null}
-      <Text style={styles.detail}>SHOW: {record.showCode}</Text>
-      <Text style={styles.detail}>AMOUNT (sale price): {record.salePrice}</Text>
-      <Text style={styles.detail}>CONF/CXL (source): {record.confCxl}</Text>
-      {detail('Email', record.email)}
-      {detail('Column E', record.columnE)}
-      {detail('Cell', record.cell)}
-      {detail('Location', record.location)}
-      {detail('Time', record.time)}
-      {detail('Resort Name', record.resortName)}
-      {detail('Caller Name', record.callerName)}
-      {detail('Team', record.team)}
-      {detail('Booking Date', record.bookingDate)}
-      {detail('SALESMAN', record.salesman)}
-      {detail('POP/NQ REASON', record.popNqReason)}
-      {detail('NOTES', record.notes)}
-    </View>
-  );
-}
-
-function PreviewEntry({ entry }: { entry: ManifestEntry }) {
-  if (entry.kind === 'session') {
-    return (
-      <View style={styles.session}>
-        <Text style={styles.sessionLabel}>{entry.label}</Text>
-        <Text style={styles.meta}>Source row {entry.sourceRow}</Text>
-      </View>
-    );
-  }
-  if (entry.kind === 'heading') {
-    return (
-      <View style={styles.heading}>
-        <Text style={styles.headingText}>{entry.text}</Text>
-        <Text style={styles.meta}>Source row {entry.sourceRow}</Text>
-      </View>
-    );
-  }
-  return <RecordBlock record={entry} />;
-}
+const countLines: readonly (readonly [keyof ManifestCounts, string])[] = [
+  ['headerRows', 'Header rows'],
+  ['blankRows', 'Blank rows'],
+  ['sessionRows', 'Session rows'],
+  ['headingRows', 'Heading rows'],
+  ['records', 'Record rows'],
+];
 
 export function ManifestPreview() {
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
@@ -85,7 +37,11 @@ export function ManifestPreview() {
         setState({ status: 'error', message });
         return;
       }
-      setState({ status: 'ready', entries: result.preview.entries });
+      setState({
+        status: 'ready',
+        counts: result.preview.counts,
+        tokens: attendedSalesmanTokens(result.preview.entries),
+      });
     });
     return () => {
       cancelled = true;
@@ -112,18 +68,23 @@ export function ManifestPreview() {
   return (
     <ScrollView contentContainerStyle={styles.list}>
       <Text style={styles.intro}>
-        Source preview of FL 11/18-11/19. AMOUNT is the sale price. CONF/CXL is the source manifest
-        value and is separate from an office-managed cancellation. Office payment status is not part
-        of this preview.
+        Development summary of FL 11/18-11/19. This read does not import rows or change deals.
       </Text>
-      {state.entries.length === 0 ? (
-        <Text style={styles.message}>No manifest rows were returned.</Text>
+      <Text style={styles.heading}>Row counts</Text>
+      {countLines.map(([key, label]) => (
+        <Text key={key} style={styles.line}>
+          {label}: {state.counts[key]}
+        </Text>
+      ))}
+      <Text style={styles.heading}>Salesman tokens</Text>
+      <Text style={styles.note}>YES, POP, and NQ rows.</Text>
+      {state.tokens.length === 0 ? (
+        <Text style={styles.line}>No salesman tokens were found.</Text>
       ) : (
-        state.entries.map((entry) => (
-          <PreviewEntry
-            entry={entry}
-            key={entry.kind === 'record' ? `record-${entry.sourceRow}` : `${entry.kind}-${entry.sourceRow}`}
-          />
+        state.tokens.map((token) => (
+          <Text key={token} style={styles.line}>
+            {token}
+          </Text>
         ))
       )}
     </ScrollView>
@@ -144,45 +105,23 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginBottom: 20,
   },
+  heading: {
+    fontSize: 20,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  note: {
+    fontSize: 15,
+    marginBottom: 8,
+    marginTop: 4,
+  },
   message: {
     fontSize: 16,
     marginTop: 12,
     textAlign: 'center',
   },
-  session: {
-    marginBottom: 16,
-    marginTop: 8,
-  },
-  sessionLabel: {
-    fontSize: 20,
-    fontWeight: '600',
-  },
-  heading: {
-    marginBottom: 12,
-  },
-  headingText: {
+  line: {
     fontSize: 16,
-    fontWeight: '600',
-  },
-  record: {
-    borderTopWidth: 1,
-    marginBottom: 16,
-    paddingTop: 12,
-  },
-  meta: {
-    fontSize: 13,
-    marginBottom: 4,
-  },
-  booking: {
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  name: {
-    fontSize: 16,
-    marginTop: 4,
-  },
-  detail: {
-    fontSize: 15,
     marginTop: 4,
   },
 });
