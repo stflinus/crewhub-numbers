@@ -1,7 +1,7 @@
 import { reportError } from './errors';
 import { supabase } from './supabase';
 
-export type Bucket = 'pay-docs' | 'trip-docs';
+export type Bucket = 'pay-docs' | 'trip-docs' | 'receipts';
 
 export const safeFileName = (name: string) => name.replace(/[^\w.\- ]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
 

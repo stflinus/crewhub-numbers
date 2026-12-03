@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router';
 import { Badge, Card, Empty, Field, PageHeader, Spinner, Tabs } from '../components/ui';
 import { isAdmin, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
@@ -49,7 +49,7 @@ export default function HelpDesk() {
 
   return (
     <>
-      <PageHeader title="Help Desk" sub="Questions, problems, or concerns? Send a ticket and we'll get back to you."
+      <PageHeader title="Help Desk" sub="Questions, problems, or concerns? Send a ticket and we will get back to you."
         actions={!showForm && <button className="btn btn-primary" onClick={() => { setShowForm(true); setLastSubmitted(null); }}>New ticket</button>} />
       <div className="stack">
         {lastSubmitted && (

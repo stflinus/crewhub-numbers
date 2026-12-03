@@ -33,12 +33,21 @@ export default function TicketScreen() {
   }, [id]);
 
   useEffect(() => {
-    void load();
+    let cancelled = false;
+    void Promise.all([
+      supabase.from('tickets').select('*').eq('id', id).maybeSingle(),
+      supabase.from('ticket_messages').select('*').eq('ticket_id', id).order('created_at'),
+    ]).then(([a, b]) => {
+      if (cancelled) return;
+      if (a.error || b.error) return void reportError('help_desk/detail', a.error ?? b.error, 'The ticket could not be loaded.', `/help-desk/${id}`);
+      setT((a.data as Ticket | null) ?? null);
+      setMsgs(b.data as TicketMessage[]);
+    });
     const ch = supabase.channel(`ticket-${id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_messages', filter: `ticket_id=eq.${id}` }, () => void load())
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tickets', filter: `id=eq.${id}` }, () => void load())
       .subscribe();
-    return () => { void supabase.removeChannel(ch); };
+    return () => { cancelled = true; void supabase.removeChannel(ch); };
   }, [id, load]);
 
   // Opening a ticket marks its notifications as read.
@@ -66,7 +75,7 @@ export default function TicketScreen() {
   }
 
   if (t === undefined) return <Loading />;
-  if (t === null) return <Screen><Card><Empty>This ticket doesn't exist or you don't have access to it.</Empty></Card></Screen>;
+  if (t === null) return <Screen><Card><Empty>This ticket does not exist, or you do not have access to it.</Empty></Card></Screen>;
 
   const from = people.find((p) => p.id === t.person_id);
   const admins = people.filter((p) => p.role === 'admin' && p.staff_status === 'active');

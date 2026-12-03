@@ -1,4 +1,8 @@
-export type Role = 'admin' | 'travel_manager' | 'team_lead' | 'rep' | 'call_center';
+import { personRoles } from './permissions';
+import type { Role } from './permissions';
+
+export type { Role };
+export { OPERATIONS_ROLES } from './permissions';
 export type StaffStatus = 'active' | 'inactive';
 export type AccountStatus = 'not_invited' | 'invited' | 'active' | 'disabled';
 export type ItemStatus = 'missing' | 'in_progress' | 'complete' | 'not_required';
@@ -11,7 +15,13 @@ export const ROLE_LABEL: Record<Role, string> = {
   team_lead: 'Team Lead',
   rep: 'Rep',
   call_center: 'Call Center',
+  support: 'Support',
+  final_approver: 'Final approver',
 };
+
+export function formatRoles(person: { role?: Role; roles?: readonly Role[] } | null | undefined): string {
+  return personRoles(person).map((role) => ROLE_LABEL[role]).join(', ');
+}
 export const ROLES = Object.keys(ROLE_LABEL) as Role[];
 
 export const ACCOUNT_LABEL: Record<AccountStatus, string> = {
@@ -51,6 +61,8 @@ export interface Person {
   email: string;
   phone: string | null;
   role: Role;
+  roles: Role[];
+  employee_code: string | null;
   team_id: string | null;
   staff_status: StaffStatus;
   account_status: AccountStatus;

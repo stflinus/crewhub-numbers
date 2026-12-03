@@ -1,7 +1,9 @@
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
+import { AndroidImportance } from 'expo-notifications';
 import { Platform } from 'react-native';
+import { deviceLabel, toast } from './errors';
 import { supabase } from './supabase';
 
 // Show notifications even while the app is open.
@@ -24,18 +26,49 @@ const projectId = () =>
 export type PushResult = 'on' | 'denied' | 'unsupported' | 'not_configured';
 
 /**
+ * Creates the Android channel this SDK can accept in Expo Go.
+ *
+ * A vibration pattern is a JavaScript number array. Expo Go's channel module turns that
+ * array into a Java NullPointerException (`Object.getClass()` on a null entry) inside
+ * `setNotificationChannelAsync`. The string "default" is also the wrong sound option: the
+ * native module treats it as a custom sound file name. Omitting both leaves the system
+ * sound, and high importance keeps the system vibration. A remaining failure is recorded
+ * and does not stop the rest of the app.
+ */
+async function ensureAndroidNotificationChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'CrewHub',
+      importance: AndroidImportance.HIGH,
+      enableVibrate: true,
+      showBadge: true,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('notification channel setup failed', err);
+    toast('Notification setup failed on this phone. The rest of the app is still available.', 'error');
+    try {
+      await supabase.rpc('log_error', {
+        p_area: 'app/notifications/channel',
+        p_message: message,
+        p_details: err instanceof Error && err.stack ? { stack: err.stack.slice(0, 2000) } : null,
+        p_user_agent: deviceLabel(),
+        p_url: '/notifications',
+      });
+    } catch {
+      /* logging must not throw */
+    }
+  }
+}
+
+/**
  * Asks for permission (only if `ask` is true) and saves this phone's push token so the
  * server can send it notifications. Safe to call on every launch.
  */
 export async function registerPush(personId: string, ask: boolean): Promise<PushResult> {
   if (Platform.OS === 'web' || !Device.isDevice) return 'unsupported';
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'CrewHub',
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 250, 250, 250],
-    });
-  }
+  await ensureAndroidNotificationChannel();
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== 'granted' && ask) status = (await Notifications.requestPermissionsAsync()).status;
   if (status !== 'granted') return 'denied';

@@ -1,6 +1,8 @@
 import type { Session } from '@supabase/supabase-js';
-import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { personFromProfile, profileRow } from '../../../shared/profile';
 import { reportError } from './errors';
+import { allows, hasRole, isMissingFoundationRpc } from './permissions';
 import { unregisterPush } from './push';
 import { supabase } from './supabase';
 import { Person, Role } from './types';
@@ -9,29 +11,64 @@ interface AuthState {
   loading: boolean;
   session: Session | null;
   me: Person | null;
+  /** Set when this database does not have the shared account functions. */
+  setupError: string | null;
   refreshMe: () => Promise<void>;
   signOut: () => Promise<void>;
   can: (...roles: Role[]) => boolean;
 }
+
+export const missingMigrationMessage =
+  'This database is missing the shared account migrations. Apply the operations migrations, including the shared foundation and Numbers schema, then sign in again.';
 
 const Ctx = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [me, setMe] = useState<Person | null>(null);
+  const [setupError, setSetupError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const profileRequest = useRef(0);
 
   const loadMe = useCallback(async (s: Session | null) => {
-    if (!s) { setMe(null); return; }
+    const request = ++profileRequest.current;
+    if (!s) {
+      setMe(null);
+      setSetupError(null);
+      return;
+    }
+    setMe((current) => (current && current.user_id !== s.user.id ? null : current));
     try {
       const { data: id, error } = await supabase.rpc('link_my_account');
-      if (error) throw error;
-      if (!id) { setMe(null); return; }
-      const { data, error: e2 } = await supabase.from('people').select('*').eq('id', id as string).single();
-      if (e2) throw e2;
-      setMe(data as Person);
+      if (profileRequest.current !== request) return;
+      if (error) {
+        if (isMissingFoundationRpc(error)) {
+          setMe(null);
+          setSetupError(missingMigrationMessage);
+          return;
+        }
+        throw error;
+      }
+      if (!id) {
+        setMe(null);
+        setSetupError(null);
+        return;
+      }
+      const profile = await supabase.rpc('my_profile');
+      if (profileRequest.current !== request) return;
+      if (profile.error && isMissingFoundationRpc(profile.error)) {
+        setMe(null);
+        setSetupError(missingMigrationMessage);
+        return;
+      }
+      if (profile.error) throw profile.error;
+      const row = profileRow(profile.data);
+      setSetupError(null);
+      setMe(row ? personFromProfile(row) : null);
     } catch (err) {
+      if (profileRequest.current !== request) return;
       setMe(null);
+      setSetupError(null);
       void reportError('auth/link_profile', err, 'Your account could not be loaded.');
     }
   }, []);
@@ -56,21 +93,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadMe]);
 
   const signOut = useCallback(async () => {
+    profileRequest.current += 1;
+    setMe(null);
+    setSession(null);
+    setSetupError(null);
     try {
       await unregisterPush(); // stop notifications to this phone
       await supabase.rpc('log_client_activity', { p_event: 'Signed out' });
     } catch { /* ignore */ }
-    await supabase.auth.signOut();
-    setMe(null);
+    const { error } = await supabase.auth.signOut();
+    if (error) await supabase.auth.signOut({ scope: 'local' });
+    try {
+      localStorage.removeItem('crewhub-numbers-session');
+    } catch { /* ignore */ }
   }, []);
 
   const value: AuthState = {
     loading,
     session,
     me,
+    setupError,
     refreshMe: () => loadMe(session),
     signOut,
-    can: (...roles) => !!me && roles.includes(me.role),
+    can: (...roles) => !!me && roles.some((role) => hasRole(me, role)),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -81,6 +126,7 @@ export function useAuth() {
   return v;
 }
 
-export const isAdmin = (p: Person | null) => p?.role === 'admin';
-export const isTravel = (p: Person | null) => p?.role === 'admin' || p?.role === 'travel_manager';
-export const canTravel = (p: Person | null) => !!p && p.role !== 'call_center';
+export { hasRole } from './permissions';
+export const isAdmin = (p: Person | null) => hasRole(p, 'admin');
+export const isTravel = (p: Person | null) => hasRole(p, 'admin') || hasRole(p, 'travel_manager');
+export const canTravel = (p: Person | null) => allows(p?.roles ?? (p ? [p.role] : []), 'travel.view');

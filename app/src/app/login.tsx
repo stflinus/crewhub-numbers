@@ -3,15 +3,38 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { C } from '../components/theme';
-import { Button, Field, s } from '../components/ui';
+import { Button, Field, Loading, s } from '../components/ui';
 import { APP_NAME, APP_TAGLINE } from '../lib/config';
-import { supabase } from '../lib/supabase';
+import { useAuth } from '../lib/auth';
+import { configured, supabase } from '../lib/supabase';
 
 export default function Login() {
+  const { loading, session, me, setupError, signOut } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  if (!configured) {
+    return (
+      <View style={[s.center, { gap: 14 }]}>
+        <Text style={s.h1}>{APP_NAME}{" isn't connected yet"}</Text>
+        <Text style={[s.body, { textAlign: 'center' }]}>{"Add the shared Supabase address and key to the app's .env file. See APP-SETUP.md. Numbers uses that same login."}</Text>
+      </View>
+    );
+  }
+  if (loading) return <Loading />;
+  if (session && !me) {
+    return (
+      <View style={[s.center, { gap: 14 }]}>
+        <Text style={s.h1}>{setupError ? 'Setup needed' : 'No access'}</Text>
+        <Text style={[s.body, { textAlign: 'center' }]}>
+          {setupError ?? `This login isn't linked to an active person in ${APP_NAME}. Ask an administrator to check your account.`}
+        </Text>
+        <Button title="Sign out" kind="ghost" onPress={() => void signOut()} />
+      </View>
+    );
+  }
 
   async function signIn() {
     setBusy(true);
@@ -37,9 +60,9 @@ export default function Login() {
             <Text style={{ color: '#c7d3e3', fontSize: 15, marginTop: 4 }}>{APP_TAGLINE}</Text>
           </View>
           <View style={[s.card, { padding: 18 }]}>
-            <Field label="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email"
+            <Field label="Email" accessibilityLabel="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email"
               keyboardType="email-address" textContentType="username" />
-            <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password"
+            <Field label="Password" accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password"
               textContentType="password" onSubmitEditing={() => void signIn()} />
             {!!error && <Text style={{ color: C.red, marginBottom: 10, fontSize: 15 }}>{error}</Text>}
             <Button title="Sign in" onPress={() => void signIn()} busy={busy} disabled={!email || !password} />

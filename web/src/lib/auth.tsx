@@ -1,6 +1,8 @@
 import type { Session } from '@supabase/supabase-js';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
+import { personFromProfile, profileRow, type ProfileRow } from '../../../shared/profile';
 import { reportError } from './errors';
+import { hasRole, isMissingFoundationRpc } from './permissions';
 import { supabase } from './supabase';
 import { Person, Role } from './types';
 
@@ -36,9 +38,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setMe(null);
         return;
       }
-      const { data, error: e2 } = await supabase.from('people').select('*').eq('id', id as string).single();
-      if (e2) throw e2;
-      setMe(data as Person);
+      const profile = await supabase.rpc('my_profile');
+      if (profile.error && isMissingFoundationRpc(profile.error)) {
+        const { data, error: legacyError } = await supabase.from('people').select('*').eq('id', id as string).single();
+        if (legacyError) throw legacyError;
+        setMe(personFromProfile(data as ProfileRow));
+        return;
+      }
+      if (profile.error) throw profile.error;
+      const row = profileRow(profile.data);
+      setMe(row ? personFromProfile(row) : null);
     } catch (err) {
       setMe(null);
       void reportError('auth/link_profile', err, 'Your account could not be loaded.');
@@ -86,7 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     recovery,
     refreshMe: () => loadMe(session),
     signOut,
-    can: (...roles) => !!me && roles.includes(me.role),
+    can: (...roles) => !!me && roles.some((role) => hasRole(me, role)),
   };
   // Leaving the set-password screen ends "recovery" mode.
   useEffect(() => {
@@ -102,5 +111,6 @@ export function useAuth() {
   return v;
 }
 
-export const isAdmin = (p: Person | null) => p?.role === 'admin';
-export const isTravel = (p: Person | null) => p?.role === 'admin' || p?.role === 'travel_manager';
+export { hasRole } from './permissions';
+export const isAdmin = (p: Person | null) => hasRole(p, 'admin');
+export const isTravel = (p: Person | null) => hasRole(p, 'admin') || hasRole(p, 'travel_manager');

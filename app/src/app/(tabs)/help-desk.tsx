@@ -24,11 +24,11 @@ export default function HelpDeskScreen() {
   return (
     <View style={{ flex: 1 }}>
       <Screen onRefresh={async () => { await Promise.all([load(), reload()]); }}>
-        <Text style={s.body}>Questions, problems, or concerns? Send a ticket and we'll get back to you.</Text>
+        <Text style={s.body}>Questions, problems, or concerns? Send a ticket and we will get back to you.</Text>
         {admin && <Choice value={mode} onChange={setMode} options={[{ value: 'queue', label: 'All tickets' }, { value: 'mine', label: 'My tickets' }]} />}
         {admin && mode === 'queue' ? <Queue rows={rows} /> : (
           <Card title="My tickets">
-            {mine.length === 0 ? <Empty>You haven't sent any tickets.</Empty>
+            {mine.length === 0 ? <Empty>You have not sent any tickets.</Empty>
               : mine.map((t, i) => <TicketRow key={t.id} t={t} last={i === mine.length - 1} />)}
           </Card>
         )}

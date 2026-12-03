@@ -1,5 +1,7 @@
 # CrewHub
 
+**Combined project:** the phone app includes Numbers on the same login as scheduling. See [DEMO.md](DEMO.md) for the local checks. Hosted Numbers rows have not been migrated.
+
 Team scheduling, staffing, travel, pay documents, time off and the employee help desk — a replacement for TeamSync
 and the old Employee Help Desk site. Runs as a website and as an iPhone/Android app.
 
@@ -21,17 +23,17 @@ and the old Employee Help Desk site. Runs as a website and as an iPhone/Android 
 | Help Desk | Everyone | Send IT, pay, complaint, HR and facilities tickets; follow replies. Admins work the queue: status, priority, assign, internal notes. Replaces the old Employee Help Desk site |
 | Notifications | Everyone | In-app notifications; optional push notifications to phones/desktops |
 
-Roles: CEO / Administrator, Travel Manager, Team Lead, Rep, Call Center.
+Roles: CEO / Administrator, Travel Manager, Team Lead, Rep, Call Center, Support, and Final approver. A team lead can use rep screens. Final approval is a separate role. Support and travel manager first approval is provisional and does not finalize pay.
 
 ## How it's built
 
 - `web/` — the website (React + TypeScript, built with Vite). Builds to plain files that can be hosted anywhere.
 - `app/` — the phone app (Expo / React Native) for iPhone and Android, on the same database. See app/APP-SETUP.md.
-- `supabase/migrations/` — the database: tables, access rules, activity log, notifications, file storage.
-- `supabase/functions/` — server functions: `manage-account` (invites, disable, delete) and
-  `scheduled` (event reminders, push notifications, clean-up).
-- `supabase/import/` — CSV templates and scripts for bringing over TeamSync's data.
-- `tests/` — the automated checks used during the build.
+- `supabase/migrations/` — the active database chain, in filename order. Historical Numbers migrations stay under `app/src/numbers/supabase/migrations/` and are not applied here.
+- `supabase/functions/` — server functions: `manage-account` (invites, disable, delete; requires `APP_URL` and does not allow every website) and
+  `scheduled` (event reminders, push notifications, clean-up; the scheduler authenticates with `CRON_SECRET` because it has no user token).
+- `supabase/mapping/` — explicit links between existing people and existing Numbers employee codes. It does not copy hosted rows.
+- `tests/` — database permission checks and the local browser checks.
 
 ## Security design (fixes for the issues found in TeamSync)
 
@@ -48,7 +50,4 @@ Roles: CEO / Administrator, Travel Manager, Team Lead, Rep, Call Center.
 
 ## Tested
 
-- `tests/help-desk-tests.sql`: 34 checks for tickets, replies, internal notes and push tokens (run after rls-tests.sql).
-- `tests/rls-tests.sql`: 70 checks that each role can see and change only what it should (run against Postgres 16).
-- `tests/e2e/`: browser walkthrough as admin, rep, team lead, travel manager and on a phone-sized
-  screen — 45 checks, all passing.
+Phase 4 checks are recorded in [DEMO.md](DEMO.md). The SQL files in `tests/` cover row-level security, help desk, the shared foundation, and Numbers on that foundation. `tests/e2e/walkthrough.py` is an older browser script and was not re-run in this phase.

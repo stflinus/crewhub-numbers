@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { APP_NAME, APP_TAGLINE, appUrl } from '../config';
 import { useAuth } from '../lib/auth';
 import { supabase } from '../lib/supabase';

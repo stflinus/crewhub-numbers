@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { Card, Empty, PageHeader, Spinner } from '../components/ui';
 import { useData } from '../lib/data';
 import { formatDateTime } from '../lib/dates';

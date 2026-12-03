@@ -26,7 +26,17 @@ export default function Pay() {
     if (error) return void reportError('pay/load', error, 'Pay documents could not be loaded.', '/pay');
     setDocs(data as PayDocument[]);
   }, [showOlder]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    let query = supabase.from('pay_documents').select('*').order('uploaded_at', { ascending: false }).limit(2000);
+    if (!showOlder) query = query.gte('uploaded_at', subDays(new Date(), PAY_RECENT_DAYS).toISOString());
+    void query.then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) return void reportError('pay/load', error, 'Pay documents could not be loaded.', '/pay');
+      setDocs(data as PayDocument[]);
+    });
+    return () => { cancelled = true; };
+  }, [showOlder]);
 
   async function open(doc: PayDocument) {
     const ok = await openFile('pay-docs', doc.storage_path, doc.file_name, `pay/view_${doc.kind}`);

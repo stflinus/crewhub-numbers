@@ -30,6 +30,11 @@ begin
   perform set_config('request.jwt.claim.sub', coalesce(u::text, ''), false);
   perform set_config('request.jwt.claims', json_build_object('sub', u, 'email', p_email)::text, false);
 end $$;
+create or replace function test.pid(p_email text) returns uuid
+language sql security definer set search_path = public as $$
+  select id from public.people where email = p_email
+$$;
+grant execute on function test.pid(text) to authenticated;
 grant execute on function test.act_as(text) to authenticated;
 
 insert into public.teams (id, name, color) values
@@ -118,7 +123,7 @@ select test.check('rep: cannot edit someone else''s time off',
 select test.check('rep: can edit own pending dates',
   test.affected($$update public.time_off set end_date = end_date + 1 where id = '00000000-0000-0000-0000-0000000001f1'$$), 1);
 select test.denied('rep: cannot file time off for someone else',
-  $$insert into public.time_off (person_id, start_date, end_date) select id, current_date, current_date from public.people where email = 'r2@x.com'$$);
+  $$insert into public.time_off (person_id, start_date, end_date) select test.pid('r2@x.com'), current_date, current_date$$);
 select test.affected($$insert into public.time_off (person_id, start_date, end_date, status) values (public.app_me(), current_date, current_date, 'approved')$$);
 select test.check('rep: self-filed "approved" request forced to pending',
   (select status::text from public.time_off where person_id = public.app_me() and start_date = current_date), 'pending');
@@ -126,8 +131,10 @@ reset role;
 delete from public.time_off where person_id = (select id from public.people where email='r1@x.com') and start_date = current_date;
 select test.act_as('r1@x.com');
 set role authenticated;
-select test.check('rep: cannot change own role', test.affected($$update public.people set role = 'admin' where email = 'r1@x.com'$$), 0);
-select test.check('rep: role unchanged', (select role::text from public.people where email = 'r1@x.com'), 'rep');
+select test.check('rep: cannot change own role', test.affected($$update public.people set role = 'admin' where id = test.pid('r1@x.com')$$), 0);
+select test.check('rep: role unchanged', (select role::text from public.people where id = test.pid('r1@x.com')), 'rep');
+select test.denied('rep: cannot read email addresses', $$select email from public.people$$);
+select test.check('rep: schedule names remain visible', (select full_name from public.people where id = test.pid('r2@x.com')), 'Rep Rob');
 select test.denied('rep: cannot add a person', $$insert into public.people (full_name, email) values ('X', 'x@x.com')$$);
 select test.denied('rep: cannot create trip', $$insert into public.trips (city, start_date, end_date) values ('X', current_date, current_date)$$);
 select test.denied('rep: cannot create event', $$insert into public.events (title, starts_at) values ('X', now())$$);
@@ -198,8 +205,8 @@ select test.check('admin: storage sees all registered pay files', (select count(
 select test.check('admin: can approve',
   test.affected($$update public.time_off set status = 'approved' where id = '00000000-0000-0000-0000-0000000001f1'$$), 1);
 select test.check('admin: decision stamped', (select decided_by is not null from public.time_off where id = '00000000-0000-0000-0000-0000000001f1'), true);
-select test.check('admin: can change role', test.affected($$update public.people set role = 'team_lead' where email = 'r2@x.com'$$), 1);
-select test.check('admin: can disable account', test.affected($$update public.people set account_status = 'disabled' where email = 'cc@x.com'$$), 1);
+select test.check('admin: can change role', test.affected($$update public.people set role = 'team_lead' where id = test.pid('r2@x.com')$$), 1);
+select test.check('admin: can disable account', test.affected($$update public.people set account_status = 'disabled' where id = test.pid('cc@x.com')$$), 1);
 select test.check('admin: sees activity log', (select count(*)::int from public.activity_log) > 5, true);
 select test.check('admin: activity has role change', (select count(*)::int from public.activity_log where event = 'Role changed'), 1);
 select test.check('admin: activity names actor', (select actor_name from public.activity_log where event = 'Role changed'), 'Admin Ann');

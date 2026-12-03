@@ -28,11 +28,19 @@ export default function TripScreen() {
     if (error) return void reportError('trip/documents', error, 'Trip documents could not be loaded.', `/travel/${id}`);
     setDocs(data as TripDocument[]);
   }, [id]);
-  useEffect(() => { void loadDocs(); }, [loadDocs]);
+  useEffect(() => {
+    let cancelled = false;
+    void supabase.from('trip_documents').select('*').eq('trip_id', id).order('uploaded_at', { ascending: false }).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) return void reportError('trip/documents', error, 'Trip documents could not be loaded.', `/travel/${id}`);
+      setDocs(data as TripDocument[]);
+    });
+    return () => { cancelled = true; };
+  }, [id]);
 
   if (!ready) return <Loading />;
   const trip = trips.find((t) => t.id === id);
-  if (!trip) return <Screen><Card><Empty>This trip doesn't exist or you don't have access to it.</Empty></Card></Screen>;
+  if (!trip) return <Screen><Card><Empty>This trip does not exist, or you do not have access to it.</Empty></Card></Screen>;
 
   const team = teamOf(trip.team_id);
   const members = tripMembers.filter((m) => m.trip_id === trip.id).map((m) => m.person_id)

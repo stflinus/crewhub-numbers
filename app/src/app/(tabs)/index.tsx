@@ -1,4 +1,4 @@
-import { format } from 'date-fns';
+import { addDays, format } from 'date-fns';
 import { router } from 'expo-router';
 import { Pressable, Text, View } from 'react-native';
 import { C } from '../../components/theme';
@@ -8,11 +8,10 @@ import { canTravel, isAdmin, useAuth } from '../../lib/auth';
 import { DASHBOARD_TRAVEL_DAYS } from '../../lib/config';
 import { useData } from '../../lib/data';
 import { formatDate, formatRange, formatTime, iso, todayIso } from '../../lib/dates';
-import { addDays } from 'date-fns';
 
 export default function Home() {
   const { me } = useAuth();
-  const { ready, trips, tripMembers, events, timeOff, teamOf, personName, unread, openTickets, reload } = useData();
+  const { ready, trips, tripMembers, events, timeOff, teamOf, personName, unread, openTickets, reload, loadedAt } = useData();
   if (!ready || !me) return <Loading />;
 
   const today = todayIso();
@@ -22,7 +21,7 @@ export default function Home() {
 
   const myTrips = trips.filter((t) => t.end_date >= today && t.start_date <= horizon
     && (tripMembers.some((m) => m.trip_id === t.id && m.person_id === me.id) || (!!me.team_id && t.team_id === me.team_id)));
-  const soonEvents = events.filter((e) => !e.cancelled && new Date(e.ends_at ?? e.starts_at).getTime() >= Date.now() - 3600_000
+  const soonEvents = events.filter((e) => !e.cancelled && new Date(e.ends_at ?? e.starts_at).getTime() >= loadedAt - 3600_000
     && new Date(e.starts_at).getTime() <= weekOut);
   const myTimeOff = timeOff.filter((t) => t.person_id === me.id && t.end_date >= today && t.status !== 'cancelled' && t.status !== 'denied');
   const pendingTimeOff = admin ? timeOff.filter((t) => t.status === 'pending' && t.end_date >= today) : [];
@@ -34,6 +33,12 @@ export default function Home() {
         <Text style={s.h1}>Hi, {me.full_name.split(' ')[0]}</Text>
         <Muted>{format(new Date(), 'EEEE, MMMM d')}</Muted>
       </View>
+
+      <Card title="Numbers" sub="Sales, show reports, expenses, and commissions">
+        <Row icon="document-text-outline" title="Expenses" sub="Weekly reimbursement" onPress={() => router.push('/numbers/expenses')} />
+        {admin && <Row icon="pie-chart-outline" title="P&L" sub="Show profit and loss" onPress={() => router.push('/numbers/profit-loss')} />}
+        <Row icon="stats-chart-outline" title="Open Numbers" sub="Deals, reports, and pay preparation" onPress={() => router.push('/numbers')} last />
+      </Card>
 
       <View style={{ flexDirection: 'row', gap: 10 }}>
         <Tile icon="notifications-outline" label="Notifications" value={unread} onPress={() => router.push('/notifications')} />

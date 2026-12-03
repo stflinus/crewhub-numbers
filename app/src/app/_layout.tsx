@@ -2,13 +2,13 @@ import * as Notifications from 'expo-notifications';
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
-import { Platform, Text, View } from 'react-native';
+import { Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { C } from '../components/theme';
-import { Button, Loading, s, Toasts } from '../components/ui';
-import { APP_NAME } from '../lib/config';
+import { Loading, Toasts } from '../components/ui';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { DataProvider } from '../lib/data';
+import { ExpenseAccessProvider, ExpenseLockRedirect } from '../lib/expense-access';
 import { registerPush } from '../lib/push';
 import { configured } from '../lib/supabase';
 
@@ -32,30 +32,13 @@ const header = {
 };
 
 function Gate() {
-  const { loading, session, me, signOut } = useAuth();
+  const { loading, session, me } = useAuth();
+  if (loading && configured) return <Loading />;
+  const signedIn = configured && !!session && !!me;
 
-  if (!configured) {
-    return (
-      <View style={s.center}>
-        <Text style={s.h1}>{APP_NAME} isn't connected yet</Text>
-        <Text style={[s.body, { marginTop: 8, textAlign: 'center' }]}>Add the Supabase address and key to the app's .env file. See APP-SETUP.md.</Text>
-      </View>
-    );
-  }
-  if (loading) return <Loading />;
-  if (session && !me) {
-    return (
-      <View style={[s.center, { gap: 14 }]}>
-        <Text style={s.h1}>No access</Text>
-        <Text style={[s.body, { textAlign: 'center' }]}>This login isn't linked to an active person in {APP_NAME}. Ask an administrator to check your account.</Text>
-        <Button title="Sign out" kind="ghost" onPress={() => void signOut()} />
-      </View>
-    );
-  }
-  const signedIn = !!session && !!me;
-
-  return (
-    <DataProvider>
+  const shell = (
+    <>
+      {signedIn && <ExpenseLockRedirect />}
       <Stack screenOptions={header}>
         <Stack.Protected guard={!signedIn}>
           <Stack.Screen name="login" options={{ headerShown: false }} />
@@ -70,10 +53,21 @@ function Gate() {
           <Stack.Screen name="time-off" options={{ title: 'Time Off' }} />
           <Stack.Screen name="notifications" options={{ title: 'Notifications' }} />
           <Stack.Screen name="account" options={{ title: 'Account' }} />
+          <Stack.Screen name="people" options={{ title: 'People' }} />
+          <Stack.Screen name="teams" options={{ title: 'Teams' }} />
+          <Stack.Screen name="activity" options={{ title: 'Activity' }} />
+          <Stack.Screen name="errors" options={{ title: 'Errors' }} />
+          <Stack.Screen name="numbers" options={{ headerShown: false }} />
         </Stack.Protected>
       </Stack>
       {signedIn && Platform.OS !== 'web' && <PushSetup personId={me.id} />}
       <Toasts />
+    </>
+  );
+
+  return (
+    <DataProvider>
+      {signedIn ? <ExpenseAccessProvider>{shell}</ExpenseAccessProvider> : shell}
     </DataProvider>
   );
 }
@@ -83,7 +77,11 @@ function PushSetup({ personId }: { personId: string }) {
   const response = Notifications.useLastNotificationResponse();
   const handled = useRef<string | null>(null);
 
-  useEffect(() => { void registerPush(personId, true); }, [personId]);
+  useEffect(() => {
+    void registerPush(personId, true).catch((err) => {
+      console.warn('push registration failed', err);
+    });
+  }, [personId]);
 
   useEffect(() => {
     const id = response?.notification.request.identifier;

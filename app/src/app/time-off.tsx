@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Switch, Text, View } from 'react-native';
 import { C } from '../components/theme';
 import { Badge, Button, Card, DateField, Empty, Field, Loading, Muted, s, Screen } from '../components/ui';
-import { isAdmin, useAuth } from '../lib/auth';
+import { hasRole, isAdmin, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { formatDateTime, formatRange, overlaps, todayIso } from '../lib/dates';
 import { reportError, toast } from '../lib/errors';
@@ -26,7 +26,14 @@ export default function TimeOffScreen() {
     const { data } = await supabase.from('time_off_reasons').select('*');
     setReasons(Object.fromEntries((data ?? []).map((r: { time_off_id: string; reason: string }) => [r.time_off_id, r.reason])));
   }, []);
-  useEffect(() => { void loadReasons(); }, [loadReasons, timeOff]);
+  useEffect(() => {
+    let cancelled = false;
+    void supabase.from('time_off_reasons').select('*').then(({ data }) => {
+      if (cancelled) return;
+      setReasons(Object.fromEntries((data ?? []).map((r: { time_off_id: string; reason: string }) => [r.time_off_id, r.reason])));
+    });
+    return () => { cancelled = true; };
+  }, [timeOff]);
 
   async function submit() {
     if (!me || !f.start) return;
@@ -73,7 +80,7 @@ export default function TimeOffScreen() {
   const mine = timeOff.filter((t) => t.person_id === me.id && (showPast || t.end_date >= today)).reverse();
   const others = timeOff.filter((t) => t.person_id !== me.id && (showPast || t.end_date >= today));
   const pending = others.filter((t) => t.status === 'pending');
-  const rest = others.filter((t) => t.status !== 'pending' && (admin || t.status !== 'approved' || me.role === 'team_lead'));
+  const rest = others.filter((t) => t.status !== 'pending' && (admin || t.status !== 'approved' || hasRole(me, 'team_lead')));
   const myClash = f.start ? trips.filter((trip) => tripMembers.some((m) => m.trip_id === trip.id && m.person_id === me.id)
     && overlaps(trip.start_date, trip.end_date, f.start, f.end || f.start)) : [];
 
@@ -105,7 +112,7 @@ export default function TimeOffScreen() {
         <DateField label="First day off" value={f.start} minimum={admin ? undefined : today} onChange={(v) => setF((x) => ({ ...x, start: v, end: x.end && x.end >= v ? x.end : v }))} />
         <DateField label="Last day off" value={f.end || f.start} minimum={f.start || today} onChange={(v) => setF((x) => ({ ...x, end: v }))} />
         <Field label="Reason (optional — only you and administrators see it)" value={f.reason} onChangeText={(v) => setF((x) => ({ ...x, reason: v }))} multiline />
-        {myClash.length > 0 && <Text style={{ color: C.amber, marginBottom: 10 }}>Heads up: you're on a trip then ({myClash.map((x) => x.city).join(', ')}).</Text>}
+        {myClash.length > 0 && <Text style={{ color: C.amber, marginBottom: 10 }}>Heads up: you are on a trip then ({myClash.map((x) => x.city).join(', ')}).</Text>}
         <Button title={admin ? 'Add time off' : 'Send request'} onPress={() => void submit()} busy={busy} disabled={!f.start} />
       </Card>
 
@@ -124,7 +131,7 @@ export default function TimeOffScreen() {
         {mine.length === 0 ? <Empty>No time off requests.</Empty> : mine.map((t) => <Item key={t.id} t={t} mineRow />)}
       </Card>
 
-      {(admin || me.role === 'team_lead') && (
+      {(admin || hasRole(me, 'team_lead')) && (
         <Card title={admin ? 'Everyone else' : 'Your team'}>
           {(admin ? rest : others).length === 0 ? <Empty>Nothing here.</Empty> : (admin ? rest : others).map((t) => <Item key={t.id} t={t} />)}
         </Card>

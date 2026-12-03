@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { reportError, toast } from '../lib/errors';
 import { supabase } from '../lib/supabase';
-import { ROLE_LABEL } from '../lib/types';
+import { formatRoles } from '../lib/types';
 import { passwordProblem } from './Login';
 
 const urlB64ToUint8 = (b64: string) => {
@@ -81,7 +81,7 @@ export default function Account() {
         <Card title={me!.full_name}>
           <dl className="details">
             <dt>Email</dt><dd>{me!.email}</dd>
-            <dt>Role</dt><dd>{ROLE_LABEL[me!.role]}</dd>
+            <dt>Role</dt><dd>{formatRoles(me)}</dd>
             <dt>Team</dt><dd>{teamOf(me!.team_id)?.name ?? 'Not assigned'}</dd>
           </dl>
           <button className="btn btn-ghost" onClick={() => void signOut()}>Sign out</button>
