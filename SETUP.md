@@ -1,3 +1,5 @@
+> **Existing development demo:** start with [README.md](README.md#quick-start), using the already configured **crewhub-dev** backend. This older guide covers initial provisioning and deployment, not the current npm walkthrough. Its Node recommendation and enumerated migration steps predate this branch. A fresh combined backend requires the complete active root `supabase/migrations/` chain in filename order, through `20261203090000_expense_due_dates.sql`, plus separate function/credential/data setup. Do not rerun provisioning against an existing shared project just to launch the app.
+
 # CrewHub — Setup Guide
 
 Follow these steps in order. Expect about 1–2 hours the first time. Everything is set up

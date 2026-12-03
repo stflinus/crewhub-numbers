@@ -1,53 +1,195 @@
-# CrewHub
+# CrewHub — combined development demo
 
-**Combined project:** the phone app includes Numbers on the same login as scheduling. See [DEMO.md](DEMO.md) for the local checks. Hosted Numbers rows have not been migrated.
+Scheduling, travel, help desk, Numbers, expenses, and show profit/loss in one project. The native app is the priority; the admin website uses the same Supabase backend.
 
-Team scheduling, staffing, travel, pay documents, time off and the employee help desk — a replacement for TeamSync
-and the old Employee Help Desk site. Runs as a website and as an iPhone/Android app.
+**Handoff branch:** `kai/combined-demo`. Use **crewhub-dev** for this walkthrough. This branch is a development checkpoint, not a production release or a completed phone acceptance test.
 
-**Setting it up:** see [SETUP.md](SETUP.md), then [app/APP-SETUP.md](app/APP-SETUP.md) for the phone app. **Moving the old data over:** see [DATA-TRANSFER.md](DATA-TRANSFER.md).
+## Quick start
 
-## What it does
+There is **no root package.json**. Install and run the two packages separately. `npm start` belongs to `app/`; the website uses `npm run dev` in `web/`.
 
-| Page | Who sees it | What it does |
-|---|---|---|
-| Dashboard | Everyone | Staffing per team for any day (time off and temporary helpers included), time-off conflicts with trips, trips with missing items, upcoming travel |
-| Calendar | Everyone | Month view of trips, events (outlined) and approved time off; filter by team; admins/travel managers add events with reminders |
-| Travel | Admin, Travel Manager, Team Lead, Rep | Trips list (upcoming / needs info / flights / past). Trip page: status tiles, venue & hotel, who's going, flights, documents |
-| Pay | Everyone | Your own paystubs. Team leads see their team's Deals Paid sheets. Admins bulk-upload paystubs (files auto-matched to people by name) |
-| Time Off | Everyone | Request, edit or cancel your own; admins approve/deny; private reasons; trip overlaps flagged |
-| People | Admin | Add people, roles, teams, staff status; send setup emails; disable or delete accounts |
-| Teams | Admin | Create teams, leads, colors, target staffing, members; temporary assignments |
-| Activity | Admin | Every change, who made it and when (recorded by the database); filter and export CSV |
-| Errors | Admin | Problems people hit, with browser and page details; resolve; copy diagnostic log |
-| Help Desk | Everyone | Send IT, pay, complaint, HR and facilities tickets; follow replies. Admins work the queue: status, priority, assign, internal notes. Replaces the old Employee Help Desk site |
-| Notifications | Everyone | In-app notifications; optional push notifications to phones/desktops |
+### 1. Get this branch
 
-Roles: CEO / Administrator, Travel Manager, Team Lead, Rep, Call Center, Support, and Final approver. A team lead can use rep screens. Final approval is a separate role. Support and travel manager first approval is provisional and does not finalize pay.
+For a new checkout:
 
-## How it's built
+```sh
+git clone --branch kai/combined-demo --single-branch https://github.com/Plabounty/crewhub-app.git
+cd crewhub-app
+```
 
-- `web/` — the website (React + TypeScript, built with Vite). Builds to plain files that can be hosted anywhere.
-- `app/` — the phone app (Expo / React Native) for iPhone and Android, on the same database. See app/APP-SETUP.md.
-- `supabase/migrations/` — the active database chain, in filename order. Historical Numbers migrations stay under `app/src/numbers/supabase/migrations/` and are not applied here.
-- `supabase/functions/` — server functions: `manage-account` (invites, disable, delete; requires `APP_URL` and does not allow every website) and
-  `scheduled` (event reminders, push notifications, clean-up; the scheduler authenticates with `CRON_SECRET` because it has no user token).
-- `supabase/mapping/` — explicit links between existing people and existing Numbers employee codes. It does not copy hosted rows.
-- `tests/` — database permission checks and the local browser checks.
+For an existing checkout, commit or stash your own changes first, then fetch and switch to `kai/combined-demo`.
 
-## Security design (fixes for the issues found in TeamSync)
+Use Git, Node.js, and npm. The development laptop uses **Node.js 26.13.1**. This branch uses Expo SDK 58; the older setup guides' Node 20 recommendation is not the tested handoff environment. Keep the committed lockfiles and use `npm ci`.
 
-- **Access rules live in the database.** Every table has row-level security; a Rep's browser is never
-  sent anyone else's paystub, other teams' trips, or private time-off reasons, no matter what the
-  app's screens do. Inactive or disabled people instantly see nothing.
-- **No shareable file links.** Pay and trip documents are fetched through the access rules on each
-  request and opened from a temporary in-browser copy. There's no permanent URL to forward.
-- **Pop-up-safe document opening.** The new tab opens on the tap itself, so phone browsers don't block it.
-- **Real page addresses** (`/travel/…`, `/pay`, …) — refresh, Back and bookmarks work.
-- **Security headers** (CSP, frame blocking, nosniff, referrer policy, HSTS) set in `_headers` and `.htaccess`.
-- **Audit trail written by the database**, so it can't be skipped or fail silently in the browser.
-- Admin-only actions (invites, disabling logins) run in a server function that checks the caller is an admin.
+### 2. Configure the shared development backend
 
-## Tested
+Ask Kai for the **crewhub-dev URL, public anon key, and test-account credentials**. Actual environment files, passwords, and private keys are not included in this checkout. You do not need to create a database or rerun migrations to use the existing development backend.
 
-Phase 4 checks are recorded in [DEMO.md](DEMO.md). The SQL files in `tests/` cover row-level security, help desk, the shared foundation, and Numbers on that foundation. `tests/e2e/walkthrough.py` is an older browser script and was not re-run in this phase.
+From the repository root, make the local configuration files:
+
+```sh
+cp app/.env.example app/.env
+cp web/.env.example web/.env
+```
+
+For an existing configured checkout, edit the existing files instead of overwriting them.
+
+In `app/.env`:
+
+```dotenv
+EXPO_PUBLIC_SUPABASE_URL=https://YOUR-DEV-PROJECT.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=YOUR-DEV-PUBLIC-ANON-KEY
+EXPO_PUBLIC_WEB_URL=http://YOUR-COMPUTER-LAN-IP:5173
+```
+
+In `web/.env`:
+
+```dotenv
+VITE_SUPABASE_URL=https://YOUR-DEV-PROJECT.supabase.co
+VITE_SUPABASE_ANON_KEY=YOUR-DEV-PUBLIC-ANON-KEY
+```
+
+Both clients must use the **same** development project. Do not configure a separate Numbers database. Only public client keys belong here; never use a service-role key, database password, or Google credential in either client.
+
+`EXPO_PUBLIC_WEB_URL` is used for website links such as password setup and tools that still open the website. A phone cannot reach your computer through `localhost`; use your computer's LAN IP and run the website with `--host` below when testing those links. Do not copy Kai's LAN IP onto a different computer. Existing `app/.env.local` or shell variables can override `app/.env`; check those if the wrong backend is loading.
+
+### 3. Install dependencies
+
+From the repository root:
+
+```sh
+npm --prefix app ci
+npm --prefix web ci
+```
+
+### 4. Start the native app
+
+From the repository root:
+
+```sh
+npm --prefix app start -- --go -c
+```
+
+Equivalent, from inside `app/`:
+
+```sh
+npm start -- --go -c
+```
+
+Keep the terminal running. Open Expo Go on a compatible Android or iOS device, connect the computer and device to the same reachable Wi-Fi network, and scan the displayed QR code. For Android, Expo Go's **Enter URL** can open the exact `exp://...` address printed by Metro.
+
+The terminal should say **Using Expo Go**. The explicit `--go` matters because this project also includes `expo-dev-client`; a development-build link such as `exp+crewhub://...` requires a separately installed development build. After the device connects, watch for Android/iOS bundling output and then the login screen.
+
+### 5. Start the admin website
+
+In a second terminal, from the repository root:
+
+```sh
+npm --prefix web run dev
+```
+
+Open the Local URL printed by Vite, normally `http://localhost:5173/`.
+
+To make website links reachable from a test phone on your LAN:
+
+```sh
+npm --prefix web run dev -- --host 0.0.0.0
+```
+
+Use Vite's printed Network URL for `EXPO_PUBLIC_WEB_URL`. Restart Expo after changing its environment settings.
+
+For a browser preview of the **Expo app**, rather than the separate admin website:
+
+```sh
+npm --prefix app run web
+```
+
+The Expo browser preview does not replace physical Android/iOS testing. Press **Ctrl+C** in each terminal to stop its server.
+
+## Test accounts and walkthrough
+
+Passwords are shared separately by Kai. Use development accounts only.
+
+| Account | Main check |
+| --- | --- |
+| `admin@test.com` | Current Reports, All deals, P&L, admin pages, expense first approval |
+| `rep@test.com` | Own expense form, private receipt upload/open, no-expenses submission, restricted navigation |
+| `finalapprover@test.com` | Final expense approval after first approval |
+| `teamlead@test.com` | Own expenses and team access; another person's receipt must stay private |
+
+Admin and final approver are separate permissions. An admin alone does not grant final approval. Manifest salesman names have not been matched to these test identities, so personal/team deal lists can be empty even when admin All deals has records.
+
+Suggested checks:
+
+1. Sign in and open Reports. Reports read the published database snapshot; opening or filtering does not read Google Sheets.
+2. Open All deals, search a booking, and check show/rep/status filters.
+3. Open P&L. All shows is consolidated and read-only; select one show to enter its costs.
+4. Sign in as a rep, open Expenses, save a line, attach a receipt, leave and reopen the week, then submit. A week with expense lines requires a stored receipt on every line; the separate no-expenses declaration needs none.
+5. Check first approval and then final approval with the appropriate accounts. Use a temporary test submission and coordinate cleanup with Kai.
+
+Reference figures recorded during development: **287 written deals**, **$2,110,817.05** in written sale prices, and **24 loaded show tabs**. These are reconciliation references, not collected revenue. Statuses, notes, and expenses are shared persistent development data; test edits can affect the next person's walkthrough.
+
+## Current behavior and limits
+
+- **Reports:** published snapshot, show/YTD/rep/team filters, cleaned rep-name choices, and source-data exceptions. Equal split credit explains why a rep's credited deal total can be lower than their booking count.
+- **Deals:** imported records, office status, and attributed notes. Employee matching and confirmed road-team setup remain incomplete.
+- **P&L demo rule:** “We Got Paid” is the full sale price of each booking currently marked **Paid in Full**, counted once regardless of rep splits. Pending and Canceled do not contribute. It is a demo revenue rule, not a bank-reconciled receipt ledger.
+- **P&L costs:** commissions, hotels, flights, venues, marketing, dialer, and supplies are entered separately. Blank means missing; entered zero is confirmed zero. Total expenses and profit/loss stay incomplete until all categories are entered. Weekly expenses, travel, and calculated commissions are not automatically added again.
+- **Expenses:** Saturday–Friday weeks in America/Chicago, reimbursement/company-paid lines, private receipt attachments, signature, no-expenses declaration, and separate approvals. Reminder/lock state uses the shared backend. Exact Friday clock time and other unresolved policy details are not settled by this README.
+- **Native screens:** scheduling, travel viewing, help desk, pay-document viewing, time off, account, Numbers, Expenses, P&L, and admin People/Teams/Activity/Errors. Paystub upload and trip creation/editing still open the website. Commission preparation and rep performance reports remain unfinished.
+- **Coverage:** Master Copy and four tabs without booking IDs remain outside the report. The loaded snapshot is not a guarantee that every manifest tab/row is covered.
+- **Verification:** automated checks and bundle exports were reported during development. Android phone testing has started; full Android, iPhone, and iPad acceptance testing is still pending. The recent crypto and Android notification-channel fixes are in this branch; passing a bundle export alone does not prove they work on a device.
+- **Push:** use Expo Go for screen testing. Remote push delivery needs a configured development/standalone build and credentials. The committed EAS project ID is blank; this is not a ready-to-submit store build.
+
+## Checks
+
+From the repository root:
+
+```sh
+npm --prefix app run typecheck
+npm --prefix app run lint
+npm --prefix app run test:numbers
+npm --prefix web run build
+```
+
+`test:numbers` runs deal, report, manifest, expense, and P&L calculation/validation suites. The web build includes its TypeScript check.
+
+Additional local integration checks:
+
+```sh
+npm --prefix app exec -- playwright install chromium
+npm --prefix app run test:integration
+```
+
+That integration command uses fixture exports, not hosted crewhub-dev data; it does not prove that a phone or the hosted backend works. `test:integration:local` is a separate local database/container workflow. See the scripts before running it.
+
+## Repository map and backend notes
+
+| Path | Purpose |
+| --- | --- |
+| `app/src/app/` | Active Expo Router screens and navigation |
+| `app/src/numbers/` | Reused Numbers components, loaders, calculations, tests, and historical source |
+| `web/src/` | Separate Vite admin website |
+| `shared/` | Shared permissions/profile helpers |
+| `supabase/migrations/` | Active combined database migration chain, in filename order |
+| `supabase/functions/` | Operations server functions |
+| `app/src/numbers/supabase/functions/` | Numbers/manifest function source; deployment configuration is separate from starting npm |
+| `tests/` | Database and integration checks |
+
+**Do not apply `app/src/numbers/supabase/migrations/` to the combined database.** Those are historical source migrations. The active combined chain is the root `supabase/migrations/`, currently through `20261203090000_expense_due_dates.sql`.
+
+For a new backend, migrations alone do not populate the manifest, publish a snapshot, create test identities, or configure external credentials. Coordinate that setup separately. For the existing crewhub-dev demo, use its already configured backend; `npm start` only starts Metro.
+
+[START_HERE.md](START_HERE.md) points to this quick start. [DEMO.md](DEMO.md) preserves the earlier integration log. [SETUP.md](SETUP.md), [app/APP-SETUP.md](app/APP-SETUP.md), and [DATA-TRANSFER.md](DATA-TRANSFER.md) contain earlier setup/deployment material; do not treat their older feature lists or partial migration steps as the current demo checklist.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| `ENOENT ... package.json` at the root | Use `npm --prefix app ...` or `npm --prefix web ...` as above. |
+| QR link asks for a missing custom app | Restart with `npm --prefix app start -- --go -c`. |
+| CrewHub splash stays on screen | Check Metro for a bundle request and errors. Fully close Expo Go and reconnect to the current printed URL. Do not assume a silent splash means a passing test. |
+| LAN URL will not open | Check same-network reachability, device local-network permission, and computer firewall. Use the current Metro URL, not an old screenshot. |
+| Connection/setup message | Check environment values and restart the affected dev server. No credentials are bundled. |
+| Missing function/table or denied access | Confirm crewhub-dev, the signed-in account's server roles, and the active migration chain; do not bypass permissions or point at production. |
+| Reports show missing coverage or unmatched reps | These are source/mapping limitations; do not fabricate rows or match salesmen to test accounts. |

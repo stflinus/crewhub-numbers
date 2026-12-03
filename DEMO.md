@@ -1,3 +1,11 @@
+# Historical integration log
+
+This file records an earlier integration pass, before the saved report snapshot, imported development deals, completed expense workflow, P&L, and native admin screens described in the [current README](README.md) were added. Statements below about unmigrated hosted rows, missing web Numbers screens, and unavailable expenses describe that earlier pass.
+
+**For Paul's handoff, use [README.md](README.md#quick-start).** Do not use this historical checklist as the current feature or acceptance-test status.
+
+---
+
 # CrewHub combined project
 
 This is a local development copy, not a production migration.

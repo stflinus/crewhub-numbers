@@ -1,21 +1,28 @@
-# Run the combined project locally
+# Start here — CrewHub combined demo
 
-Open `app/` for the phone app and `web/` for the admin site. Both use the shared operations database. There is one sign-in and one sign-out.
+Use the [README quick start](README.md#quick-start) for the current branch, environment files, test accounts, phone connection, and known limits.
 
-```sh
-cd app
-npm ci
-npm start
-```
+From the repository root, after configuring `app/.env` and `web/.env` with the same **crewhub-dev** backend:
 
 ```sh
-cd web
-npm ci
-npm run dev
+npm --prefix app ci
+npm --prefix web ci
 ```
 
-Put the shared public Supabase URL and anon key in `app/.env.local` and `web/.env`. Do not add a second Numbers URL. `npm run setup:demo` copies only those shared public settings from a neighboring CrewHub app when they are missing. It does not copy hosted Numbers rows.
+Start the native app:
 
-Hosted Numbers records have not been migrated. An empty shared database is not a completed data migration. See `DEMO.md` for the local checks and the remaining limits.
+```sh
+npm --prefix app start -- --go -c
+```
 
-The active database chain is `supabase/migrations/`, in filename order. The files under `app/src/numbers/supabase/migrations/` are the historical Numbers source. Do not apply that chain to the operations database.
+Start the admin website in a second terminal:
+
+```sh
+npm --prefix web run dev
+```
+
+There is no root `package.json`. Plain `npm start` works inside `app/`; the website uses `npm run dev` inside `web/`.
+
+Obtain development connection values and passwords from Kai. They are not checked in. The existing backend already contains imported development deals and a report snapshot; starting either client does not import Google Sheets or run migrations.
+
+Use the active root `supabase/migrations/` chain for coordinated backend changes, not the historical Numbers migrations under `app/src/numbers/`. This is a development checkpoint; phone acceptance testing and production release work remain open.
