@@ -1,98 +1,67 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  EXPENSE_RULES,
-  EXPENSE_UNRESOLVED_RULES,
-  expenseEventLabel,
-  expenseLinesTotal,
-  expensePayerTotal,
-  expenseReceiptAttached,
-  expenseSubmissionStatusText,
-  normalizeExpenseAmount,
-  type ExpenseLine,
-  type ExpenseReceipt,
-  type ExpenseSubmission,
-} from '../../../app/src/numbers/lib/parse-expenses';
-import {
-  chicagoCivilDate,
-  currentReportingWeek,
-  reportingWeekContaining,
-  shiftReportingWeek,
-  type ReportingWeek,
-} from '../../../app/src/numbers/lib/expense-week';
-import { Card, Empty, Field, PageHeader, Spinner } from '../components/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EXPENSE_RULES, expenseEventLabel, expenseLinesTotal, expensePayerTotal, expenseReceiptAttached, expenseSubmissionStatusText, type ExpenseSubmission } from '../../../app/src/numbers/lib/parse-expenses';
+import { chicagoCivilDate, oldestOpenExpenseWeek, owedExpenseFridays, type ExpenseCompletion } from '../../../app/src/numbers/lib/expense-week';
+import { expenseReceiptLabel, expenseReceiptRowVisible, lineIdsForSubmission, prepareExpenseForm, reimbursementArchiveModel, reimbursementModelFor, syncExpenseRecords, type ExpenseSignatureStamp } from '../../../app/src/numbers/lib/expense-form';
+import { buildReimbursementPdf, REIMBURSEMENT_ROW_COUNT } from '../../../app/src/numbers/lib/reimbursement-pdf';
+import { Card, Empty, PageHeader, Spinner } from '../components/ui';
+import { ExpensePdfFrame, type ExpensePdfHandle } from '../components/ExpensePdfFrame';
 import { useAuth } from '../lib/auth';
 import { formatDateTime, formatRange } from '../lib/dates';
 import { useExpenseAccess } from '../lib/expense-access';
-import { uploadFile, viewFile } from '../lib/files';
+import { deleteReceiptFile, receiptPreview, uploadExpenseForm, uploadFile, viewFile } from '../lib/files';
 import {
   addExpenseLine,
   attachExpenseReceipt,
   finalApproveExpense,
   firstApproveExpense,
   loadExpenseWorkspace,
+  recordExpensePayment,
+  returnExpenseForCorrection,
   removeExpenseLine,
+  removeExpenseReceipt,
   saveExpenseDraft,
+  saveExpenseFormPdf,
   submitExpense,
   updateExpenseLine,
   type ExpenseWorkspace,
 } from '../lib/load-expenses';
 import { allows } from '../lib/permissions';
 
-interface DraftRow {
-  key: string;
-  lineId: string | null;
-  spentOn: string;
-  item: string;
-  details: string;
-  amount: string;
-  payer: 'company' | 'personal';
-  receipts: ExpenseReceipt[];
-}
-
 function money(amount: string): string {
   return Number(amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 }
 
-function blankRow(week: ReportingWeek): DraftRow {
-  const today = chicagoCivilDate(new Date());
-  const spentOn = today >= week.weekStart && today <= week.weekEnd ? today : week.weekStart;
-  return { key: crypto.randomUUID(), lineId: null, spentOn, item: '', details: '', amount: '', payer: 'personal', receipts: [] };
-}
-
-function rowFromLine(line: ExpenseLine): DraftRow {
-  return {
-    key: line.lineId,
-    lineId: line.lineId,
-    spentOn: line.spentOn,
-    item: line.item,
-    details: line.details,
-    amount: line.amount,
-    payer: line.payer,
-    receipts: line.receipts,
-  };
-}
-
-function rowIsBlank(row: DraftRow): boolean {
-  return row.lineId === null && row.item.trim() === '' && row.details.trim() === '' && row.amount.trim() === '' && row.receipts.length === 0;
+function detail(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message.trim() : '';
+  return message || fallback;
 }
 
 export default function Expenses() {
   const { me } = useAuth();
   const { compliance, refresh } = useExpenseAccess();
+  const pdfRef = useRef<ExpensePdfHandle>(null);
+  const lineIdsRef = useRef<(string | null)[]>([]);
+  const lock = useRef(false);
   const [workspace, setWorkspace] = useState<ExpenseWorkspace | null>(null);
-  const [weekDay, setWeekDay] = useState(() => currentReportingWeek().weekStart);
-  const [reportDate, setReportDate] = useState(() => chicagoCivilDate(new Date()));
-  const [location, setLocation] = useState('');
-  const [signature, setSignature] = useState('');
-  const [signedOn, setSignedOn] = useState(() => chicagoCivilDate(new Date()));
-  const [rows, setRows] = useState<DraftRow[]>([]);
+  const [history, setHistory] = useState(false);
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<'lines' | 'none'>('lines');
+  const [typedItems, setTypedItems] = useState<string[] | null>(null);
+  const [occupiedRows, setOccupiedRows] = useState<boolean[] | null>(null);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [typedModel, setTypedModel] = useState('');
+  const [packet, setPacket] = useState<{ id: string; bytes: Uint8Array } | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setWorkspace(await loadExpenseWorkspace());
-  }, []);
+    await refresh();
+  }, [refresh]);
 
   useEffect(() => {
     void load().catch((caught: unknown) => {
@@ -100,129 +69,221 @@ export default function Expenses() {
     });
   }, [load]);
 
-  const current = useMemo(() => currentReportingWeek(), []);
-  const week = useMemo(() => {
-    try {
-      return reportingWeekContaining(weekDay);
-    } catch {
-      return current;
-    }
-  }, [weekDay, current]);
-
+  const today = chicagoCivilDate(new Date());
+  const filed = useMemo(() => (workspace?.submissions ?? []).filter((item) => item.status !== 'draft'), [workspace]);
+  const openWeek = useMemo(() => {
+    const statuses: Record<string, ExpenseCompletion> = {};
+    for (const item of workspace?.submissions ?? []) statuses[item.weekEnd] = item.status;
+    return oldestOpenExpenseWeek(statuses, today);
+  }, [workspace, today]);
+  const mine = openWeek ? workspace?.submissions.find((item) => item.weekStart === openWeek.weekStart) ?? null : null;
+  const record = historyId ? filed.find((item) => item.submissionId === historyId) ?? null : null;
+  const active = record ?? (history ? null : mine);
+  const editable = !history && !record && Boolean(openWeek) && (!mine || mine.status === 'draft');
+  const week = openWeek;
+  const showForm = Boolean(record) || (!history && Boolean(openWeek));
+  const contractorName = me?.full_name || active?.contractorName || '';
+  const model = useMemo(() => reimbursementModelFor({
+    contractorName,
+    submission: active,
+    lockAll: !editable,
+  }), [contractorName, active, editable]);
+  const personalLines = active?.declaration === 'none' ? [] : (active?.lines.filter((line) => line.payer === 'personal') ?? []);
+  const companyLines = active?.lines.filter((line) => line.payer === 'company') ?? [];
+  const modelId = useMemo(() => JSON.stringify(model), [model]);
+  const derivedLineIds = useMemo(() => lineIdsForSubmission(active, model.rows.length), [active, model]);
   useEffect(() => {
-    setMessage(null);
-    setError(null);
-  }, [week.weekStart]);
-
-  const future = week.weekStart > current.weekStart;
-  const mine = workspace?.submissions.find((item) => item.weekStart === week.weekStart) ?? null;
-  const editable = !future && (!mine || mine.status === 'draft');
+    lineIdsRef.current = derivedLineIds;
+  }, [derivedLineIds]);
+  if (typedModel !== modelId) {
+    setTypedModel(modelId);
+    setTypedItems(null);
+    setOccupiedRows(null);
+  }
+  useEffect(() => {
+    if (!showForm) return undefined;
+    let cancelled = false;
+    void buildReimbursementPdf(model)
+      .then((bytes) => { if (!cancelled) setPacket({ id: modelId, bytes }); })
+      .catch((caught: unknown) => {
+        if (!cancelled) setPdfError(caught instanceof Error ? caught.message : 'The reimbursement form could not be opened.');
+      });
+    return () => { cancelled = true; };
+  }, [model, modelId, showForm]);
+  const pdfBytes = packet?.id === modelId ? packet.bytes : null;
   const canReview = Boolean(me && (allows(me.roles, 'expense.first_approve') || allows(me.roles, 'expense.final_approve')));
-  const contractorName = me?.full_name ?? mine?.contractorName ?? '';
-
-  useEffect(() => {
-    const today = chicagoCivilDate(new Date());
-    setReportDate(mine?.reportDate ?? today);
-    setLocation(mine?.location ?? '');
-    setSignature(mine?.signature ?? '');
-    setSignedOn(mine?.signedOn ?? today);
-    if (mine?.declaration === 'none') setRows([]);
-    else if (mine && mine.lines.length > 0) setRows(mine.lines.map(rowFromLine));
-    else setRows([blankRow(week)]);
-  }, [mine, week.weekStart]);
 
   async function run(action: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
     setBusy(true);
     setMessage(null);
     setError(null);
     try {
       await action();
       await load();
-      await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The expense action was denied.');
     } finally {
+      lock.current = false;
       setBusy(false);
     }
   }
 
-  function headerInput() {
-    return {
-      weekStart: week.weekStart,
-      reportDate: reportDate || null,
-      location: location.trim() || null,
-      signature: signature.trim() || null,
-      signedOn: signedOn || null,
-    };
+  function rememberLineIds(rows: { index: number; lineId: string | null }[]) {
+    const next = lineIdsRef.current.slice();
+    for (const row of rows) {
+      if (row.lineId) next[row.index] = row.lineId;
+    }
+    lineIdsRef.current = next;
   }
 
-  function preparedRows() {
-    return rows.filter((row) => !rowIsBlank(row)).map((row) => {
-      const amount = normalizeExpenseAmount(row.amount);
-      if (!row.spentOn || row.spentOn < week.weekStart || row.spentOn > week.weekEnd) {
-        throw new Error('Each expense date must fall in this reporting week.');
-      }
-      if (row.item.trim() === '' || row.details.trim() === '' || amount === null) {
-        throw new Error('Each expense needs an item, a description, and an amount.');
-      }
-      return { ...row, item: row.item.trim(), details: row.details.trim(), amount };
+  async function commit(intent: 'draft' | 'submit', declaration: 'lines' | 'none', stamp?: ExpenseSignatureStamp): Promise<ExpenseSubmission> {
+    if (!me) throw new Error('Sign in again before saving this reimbursement.');
+    if (!week) throw new Error('No expense week is due.');
+    if (!pdfRef.current) throw new Error('The reimbursement form is still loading. Wait for it to appear, then try again.');
+    const fields = await pdfRef.current.readFields();
+    const prepared = prepareExpenseForm({
+      fields,
+      lineIds: lineIdsRef.current,
+      week,
+      today: chicagoCivilDate(new Date()),
+      declaration,
+      intent,
+      profileName: me.full_name,
+      signatureStamp: intent === 'submit' ? stamp ?? null : null,
     });
+    let saved: ExpenseSubmission;
+    try {
+      saved = await syncExpenseRecords({
+        saveExpenseDraft,
+        addExpenseLine,
+        updateExpenseLine,
+        removeExpenseLine,
+      }, { weekStart: week.weekStart, declaration, prepared });
+    } catch (caught) {
+      rememberLineIds(prepared.rows);
+      throw new Error(detail(caught, 'The expense week could not be saved. Nothing new was submitted. Retry when the form is ready.'));
+    }
+    rememberLineIds(prepared.rows);
+    const bytes = await buildReimbursementPdf(reimbursementArchiveModel({
+      contractorName,
+      submission: saved,
+      lockAll: intent === 'submit',
+      stamp: intent === 'submit' ? stamp ?? null : null,
+    }));
+    let path: string;
+    try {
+      path = await uploadExpenseForm(me.id, bytes);
+    } catch (caught) {
+      throw new Error(`${detail(caught, 'The reimbursement form could not be uploaded.')} The draft is saved. Retry without starting another week.`);
+    }
+    let archived: ExpenseSubmission;
+    try {
+      archived = await saveExpenseFormPdf(saved.submissionId, path);
+    } catch (caught) {
+      throw new Error(`${detail(caught, 'The form file was not linked to this week.')} Retry without starting another week.`);
+    }
+    if (intent !== 'submit') return archived;
+    if (archived.declaration === 'lines' && archived.lines.some((line) => !expenseReceiptAttached(line.receipts))) {
+      throw new Error('Each expense needs a stored receipt before this week can be submitted.');
+    }
+    try {
+      return await submitExpense(archived.submissionId);
+    } catch (caught) {
+      const text = detail(caught, '');
+      if (text.includes('cannot be changed')) {
+        const next = await loadExpenseWorkspace();
+        const currentSubmission = next.submissions.find((item) => item.submissionId === archived.submissionId);
+        if (currentSubmission && currentSubmission.status !== 'draft') return currentSubmission;
+      }
+      throw new Error(`${text || 'The week was not submitted.'} Your draft is saved. Submit again to retry.`);
+    }
   }
 
-  async function persist(declaration: 'lines' | 'none') {
-    const prepared = declaration === 'lines' ? preparedRows() : [];
-    if (declaration === 'lines' && prepared.length > 0 && location.trim() === '') {
-      throw new Error('Enter a location before recording expenses.');
+  async function requestFiling(kind: 'lines' | 'none') {
+    if (!me || !week || !pdfRef.current) {
+      setError('The reimbursement form is still loading. Wait for it to appear, then try again.');
+      return;
     }
-    let saved = await saveExpenseDraft({ ...headerInput(), declaration });
-    if (declaration === 'none') return saved;
-    const kept = new Set(prepared.map((row) => row.lineId).filter((id): id is string => id !== null));
-    for (const line of saved.lines) {
-      if (!kept.has(line.lineId)) saved = await removeExpenseLine(line.lineId);
+    setError(null);
+    const declaration = kind === 'none' || mine?.declaration === 'none' ? 'none' : 'lines';
+    try {
+      const fields = await pdfRef.current.readFields();
+      prepareExpenseForm({
+        fields,
+        lineIds: lineIdsRef.current,
+        week,
+        today: chicagoCivilDate(new Date()),
+        declaration,
+        intent: 'submit',
+        profileName: me.full_name,
+        signatureStamp: { name: me.full_name, date: chicagoCivilDate(new Date()) },
+      });
+      setConfirmKind(declaration);
+      setConfirmSubmit(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The reimbursement form is not ready to submit.');
     }
-    for (const row of prepared) {
-      const input = {
-        payer: row.payer,
-        amount: row.amount,
-        details: row.details,
-        spentOn: row.spentOn,
-        item: row.item,
-      };
-      saved = row.lineId
-        ? await updateExpenseLine({ ...input, lineId: row.lineId })
-        : await addExpenseLine({ ...input, submissionId: saved.submissionId });
-    }
-    return saved;
   }
 
-  const draftAmounts = rows.map((row) => normalizeExpenseAmount(row.amount)).filter((amount): amount is string => amount !== null);
-  const draftPayers = rows.flatMap((row) => {
-    const amount = normalizeExpenseAmount(row.amount);
-    return amount ? [{ payer: row.payer, amount }] : [];
-  });
-  const formRows = editable ? rows : (mine?.lines.map(rowFromLine) ?? []);
-  const total = expenseLinesTotal(editable ? draftAmounts : (mine?.lines ?? []).map((line) => line.amount));
-  const personalTotal = editable ? expensePayerTotal(draftPayers, 'personal') : expensePayerTotal(mine?.lines ?? [], 'personal');
-  const companyTotal = editable ? expensePayerTotal(draftPayers, 'company') : expensePayerTotal(mine?.lines ?? [], 'company');
+  async function forgetStoredFile(path: string | null): Promise<string> {
+    if (!path) return '';
+    try {
+      await deleteReceiptFile(path);
+      return '';
+    } catch {
+      return ' The stored file could not be deleted.';
+    }
+  }
+
+  async function storeReceipt(index: number, file: File, replace?: { receiptId: string; storagePath: string | null }) {
+    if (!me) throw new Error('Sign in again before saving this reimbursement.');
+    await commit('draft', 'lines');
+    const lineId = lineIdsRef.current[index];
+    if (!lineId) throw new Error('Enter the expense item before attaching its receipt.');
+    const path = await uploadFile('receipts', me.id, file);
+    await attachExpenseReceipt(lineId, path, file.name);
+    if (replace) await removeExpenseReceipt(replace.receiptId);
+    const leftover = replace ? await forgetStoredFile(replace.storagePath) : '';
+    setMessage(`${replace ? 'Replaced the receipt.' : 'Attached the receipt.'}${leftover}`);
+  }
+
+  async function detachReceipt(receipt: { receiptId: string; storagePath: string | null }) {
+    await removeExpenseReceipt(receipt.receiptId);
+    const leftover = await forgetStoredFile(receipt.storagePath);
+    setPreviews((current) => {
+      const next = { ...current };
+      delete next[receipt.receiptId];
+      return next;
+    });
+    setMessage(`Removed the receipt.${leftover}`);
+  }
 
   return (
     <>
       <PageHeader
         title="Expenses"
-        sub="One reporting week runs Saturday through Friday, America/Chicago. Friday closes that week, and the next Saturday opens a new one."
+        sub="Saturday through Friday, America/Chicago. The PDF is the reimbursement form."
+        actions={(
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setHistory((open) => !open); setHistoryId(null); }}>{history ? 'Back' : 'History'}</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setHelp((open) => !open)}>Help</button>
+          </>
+        )}
       />
-      <Card title="Expense rules">
-        <p>{EXPENSE_RULES}</p>
-      </Card>
-      <Card title="Open rules">
-        <p>{EXPENSE_UNRESOLVED_RULES}</p>
-      </Card>
+      {help && (
+        <Card title="Expense help">
+          <p>{EXPENSE_RULES}</p>
+          <p>Fill the reimbursement PDF for the oldest required week. Contractor name is filled from the signed-in profile and cannot be edited. Location is entered on the form. The submission date is the America/Chicago date recorded when submit succeeds. Saving a draft does not submit the week. Each expense date uses a calendar limited to this reporting week. The expense item is Airport parking, Uber, Office equipment, or Other. Other reveals a text field for that item. Receipt attached follows a file stored on that line. The signature and signature date stay blank until you confirm Submit. Save a draft without filing the week. Each line keeps its own receipt, with preview, replace, and remove. No expenses this week files that week. Submit places the week in Needs Approval once. First approval and final approval stay separate. A reviewer can return the same report for correction with a reason. Final approval does not record payment.</p>
+        </Card>
+      )}
       {compliance?.locked && (
         <Card title="Access locked">
           <p>Access is locked because an expense week is twelve days overdue. Submit that week, or declare no expenses, to unlock. A reimbursement still needs first approval and then final approval.</p>
           <ul className="plain">
-            {compliance.locks.map((week) => (
-              <li key={week.weekEnd}>{formatRange(week.weekStart, week.weekEnd)} is {week.daysOverdue} days overdue.</li>
+            {compliance.locks.map((item) => (
+              <li key={item.weekEnd}>{formatRange(item.weekStart, item.weekEnd)} is {item.daysOverdue} days overdue.</li>
             ))}
           </ul>
         </Card>
@@ -230,8 +291,8 @@ export default function Expenses() {
       {compliance && compliance.reminders.length > 0 && (
         <Card title="Overdue reminder">
           <ul className="plain">
-            {compliance.reminders.map((week) => (
-              <li key={week.weekEnd}>{formatRange(week.weekStart, week.weekEnd)} is {week.daysOverdue} days overdue. Access locks at twelve days.</li>
+            {compliance.reminders.map((item) => (
+              <li key={item.weekEnd}>{formatRange(item.weekStart, item.weekEnd)} is {item.daysOverdue} days overdue. Access locks at twelve days.</li>
             ))}
           </ul>
         </Card>
@@ -240,138 +301,209 @@ export default function Expenses() {
       {error && <p className="form-error" role="alert">{error}</p>}
       {!workspace ? (error ? null : <Spinner />) : (
         <>
-          <Card title="Expense reimbursement">
-            <div className="actions">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setWeekDay(shiftReportingWeek(week.weekStart, -1).weekStart)}>Previous week</button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setWeekDay(current.weekStart)}>Current week</button>
-              <Field label="Day in the reporting week" hint={future ? 'A future week is not open.' : `${formatRange(week.weekStart, week.weekEnd)}.`}>
-                <input type="date" value={weekDay} onChange={(event) => setWeekDay(event.target.value)} />
-              </Field>
-            </div>
-            {mine && <p>{expenseSubmissionStatusText(mine)}</p>}
-            <div className="reimburse-head">
-              <Field label="Contractor name">
-                <input value={contractorName} readOnly aria-readonly="true" />
-              </Field>
-              <Field label="Report date">
-                <input type="date" value={reportDate} max={chicagoCivilDate(new Date())} disabled={!editable} onChange={(event) => setReportDate(event.target.value)} />
-              </Field>
-              <Field label="Location" hint="A show name is attributed to that show. Any other location is the project.">
-                <input value={location} list="expense-locations" disabled={!editable} onChange={(event) => setLocation(event.target.value)} />
-                <datalist id="expense-locations">
-                  {workspace.shows.map((show) => <option key={show.showId} value={show.showName} />)}
-                </datalist>
-              </Field>
-            </div>
-            {mine?.declaration === 'none' ? <p>No expenses this week.</p> : (
-              <div className="expense-sheet">
-                <div className="expense-head">
-                  <span>Date</span>
-                  <span>Expense item</span>
-                  <span>Description</span>
-                  <span>Paid by</span>
-                  <span>Amount</span>
-                  <span>Receipt attached</span>
-                  <span />
+          {history && !record && (
+            <Card title="History">
+              {filed.length === 0 ? <Empty>No filed expenses yet.</Empty> : filed.map((item) => (
+                <div key={item.submissionId}>
+                  <p>{formatRange(item.weekStart, item.weekEnd)}</p>
+                  <p>{expenseSubmissionStatusText(item)}</p>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setHistoryId(item.submissionId)}>Open form</button>
                 </div>
-                {formRows.map((row, index) => (
-                  <ExpenseRow
-                    key={row.key}
-                    row={row}
-                    week={week}
-                    editable={editable && mine?.declaration !== 'none'}
-                    busy={busy}
-                    onChange={(next) => setRows((currentRows) => currentRows.map((item) => item.key === row.key ? next : item))}
-                    onRemove={() => void run(async () => {
-                      if (row.lineId) await removeExpenseLine(row.lineId);
-                      else setRows((currentRows) => currentRows.filter((item) => item.key !== row.key));
-                      setMessage('Removed the expense.');
-                    })}
-                    onAttach={(file) => void run(async () => {
-                      if (!me || !row.lineId) return;
-                      const path = await uploadFile('receipts', me.id, file);
-                      await attachExpenseReceipt(row.lineId, path, file.name);
-                      setMessage('Attached the receipt.');
-                    })}
-                    rowLabel={index + 1}
-                  />
-                ))}
-              </div>
-            )}
-            <div className="expense-total">
-              <span>Personal reimbursement {money(personalTotal)}</span>
-              <span>Company-paid {money(companyTotal)}</span>
-              <strong>Total {money(total)}</strong>
-            </div>
-            <div className="reimburse-sign">
-              <Field label="Contractor signature">
-                <input value={signature} disabled={!editable} onChange={(event) => setSignature(event.target.value)} />
-              </Field>
-              <Field label="Signature date">
-                <input type="date" value={signedOn} max={chicagoCivilDate(new Date())} disabled={!editable} onChange={(event) => setSignedOn(event.target.value)} />
-              </Field>
-            </div>
-            {editable && (
-              <>
-              <p className="muted">Every expense needs a stored receipt before the week can be submitted. No expenses this week cannot include a receipt.</p>
-              <div className="actions">
-                {mine?.declaration !== 'none' && (
-                  <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRows((currentRows) => [...currentRows, blankRow(week)])}>Add expense</button>
-                )}
-                <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => {
-                  await persist(mine?.declaration === 'none' ? 'none' : 'lines');
-                  setMessage('Saved the reimbursement form.');
-                })}>Save</button>
-                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run(async () => {
-                  await persist('none');
-                  setMessage('Saved a week with no expenses.');
-                })}>No expenses this week</button>
-                {mine?.declaration === 'none' && (
-                  <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run(async () => {
-                    await saveExpenseDraft({ ...headerInput(), declaration: 'lines' });
-                    setMessage('Saved the expense week.');
-                  })}>Record expenses</button>
-                )}
-                {mine && (
-                  <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => {
-                    const saved = await persist(mine.declaration === 'none' ? 'none' : 'lines');
-                    const submitted = await submitExpense(saved.submissionId);
-                    setMessage(submitted.declaration === 'none' ? 'Submitted a week with no expenses.' : 'Submitted. This is not an approved reimbursement.');
-                  })}>Submit week</button>
-                )}
-              </div>
-              </>
-            )}
-            {mine && mine.status !== 'draft' && (
-              <p className="muted">Changes after submission are not available. Whether a submitted week can be edited or deleted is unresolved.</p>
-            )}
-            {mine && mine.events.length > 0 && (
-              <ol className="plain">
-                {mine.events.map((event) => (
-                  <li key={event.eventId}>{expenseEventLabel(event.action)} by {event.actorCode} at {formatDateTime(event.createdAt)}</li>
-                ))}
-              </ol>
-            )}
-          </Card>
-          {canReview && (
-            <Card title="Review" sub="First approval and final approval are separate. Neither step is granted by holding the other role.">
-              {workspace.review.length === 0 ? <Empty>Nothing is waiting for your review.</Empty> : workspace.review.map((item) => (
-                <ReviewItem
-                  key={item.submissionId}
-                  submission={item}
-                  busy={busy}
-                  canFirst={Boolean(me && allows(me.roles, 'expense.first_approve'))}
-                  canFinal={Boolean(me && allows(me.roles, 'expense.final_approve'))}
-                  onFirst={() => void run(async () => {
-                    await firstApproveExpense(item.submissionId);
-                    setMessage('First approval recorded. This is not final approval.');
-                  })}
-                  onFinal={() => void run(async () => {
-                    await finalApproveExpense(item.submissionId);
-                    setMessage('Final approval recorded.');
-                  })}
-                />
               ))}
+            </Card>
+          )}
+          {!history && !openWeek && (
+            <Card title={owedExpenseFridays(today).length === 0 ? 'No expense week is due yet' : 'All required weeks are filed'}>
+              <p>{owedExpenseFridays(today).length === 0 ? 'No expense week is due yet.' : 'All required weeks are filed.'}</p>
+            </Card>
+          )}
+          {showForm && week && !record && <p className="muted">Filing {formatRange(week.weekStart, week.weekEnd)}. Save draft does not file this week.</p>}
+          {mine?.status === 'draft' && mine.returnReason && !history && <p>Returned for correction: {mine.returnReason}</p>}
+          {record && <p className="muted">{formatRange(record.weekStart, record.weekEnd)}. {expenseSubmissionStatusText(record)} This filed form stays locked.</p>}
+          {showForm && pdfError && <p className="form-error" role="alert">{pdfError}</p>}
+          {showForm && (pdfBytes ? <ExpensePdfFrame ref={pdfRef} bytes={pdfBytes} weekStart={(record ?? mine)?.weekStart ?? week?.weekStart} weekEnd={(record ?? mine)?.weekEnd ?? week?.weekEnd} onError={setPdfError} onItems={(items, occupied) => {
+            setTypedItems(items);
+            setOccupiedRows(occupied ?? null);
+          }} /> : <Spinner />)}
+          {showForm && <p className="muted">Expense dates use the calendar. Receipt boxes follow stored files. The signature is written when you confirm submit.</p>}
+          {confirmSubmit && me && (
+            <Card title="Sign and submit">
+              <p>Sign and submit as {me.full_name}? This records {me.full_name} as the signature and {today} as the signature date. {confirmKind === 'none' ? 'This files the week with no expenses.' : 'The signed-in account remains the person who submitted.'} Filing is complete when you submit. Approval stays separate.</p>
+              <div className="actions">
+                <button type="button" className="btn" disabled={busy} onClick={() => {
+                  const stamp = { name: me.full_name, date: chicagoCivilDate(new Date()) };
+                  const kind = confirmKind;
+                  setConfirmSubmit(false);
+                  void run(async () => {
+                    const submitted = await commit('submit', kind, stamp);
+                    setMessage(submitted.declaration === 'none' ? 'Submitted a week with no expenses.' : 'Submitted. This is not an approved reimbursement.');
+                  });
+                }}>Sign and submit</button>
+                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConfirmSubmit(false)}>Cancel</button>
+              </div>
+            </Card>
+          )}
+          {showForm && <Card title="Receipts">
+            {active?.declaration === 'none' ? <p className="muted">No expenses this week cannot include a receipt.</p> : Array.from({ length: REIMBURSEMENT_ROW_COUNT }, (_, index) => {
+              const line = personalLines[index];
+              const occupied = occupiedRows === null ? null : Boolean(occupiedRows[index]);
+              if (!expenseReceiptRowVisible(occupied, Boolean(line), (line?.receipts.length ?? 0) > 0)) return null;
+              const item = typedItems?.[index] ?? line?.item ?? '';
+              return (
+                <div key={line?.lineId ?? `receipt-${index}`}>
+                  <p>{expenseReceiptLabel(index, item)}</p>
+                  {line?.receipts.map((receipt) => (
+                    <div key={receipt.receiptId}>
+                      {receipt.storagePath ? <p>Receipt attached · {receipt.fileName}</p> : <p className="muted">Receipt on file. The file stays private to the owner, an admin, and a final approver.</p>}
+                      {previews[receipt.receiptId] ? <img src={previews[receipt.receiptId]} alt={`Preview of ${receipt.fileName}`} style={{ display: 'block', maxWidth: 220, marginTop: 6 }} /> : null}
+                      {receipt.storagePath ? (
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void run(async () => {
+                          const imageUrl = await receiptPreview(receipt.storagePath!);
+                          if (imageUrl) setPreviews((current) => ({ ...current, [receipt.receiptId]: imageUrl }));
+                          else viewFile('receipts', receipt.storagePath!, receipt.fileName, 'expenses/receipt');
+                        })}>Preview</button>
+                      ) : null}
+                      {editable && receipt.storagePath ? (
+                        <label className="btn btn-ghost btn-sm">
+                          Replace
+                          <input aria-label={`Replace receipt for line ${index + 1}`} type="file" disabled={busy} onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = '';
+                            if (!file) return;
+                            void run(() => storeReceipt(index, file, receipt));
+                          }} />
+                        </label>
+                      ) : null}
+                      {editable ? <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void run(() => detachReceipt(receipt))}>Remove</button> : null}
+                    </div>
+                  ))}
+                  {editable && (line?.receipts.length ?? 0) === 0 && (
+                    <label className="btn btn-ghost btn-sm">
+                      Attach receipt
+                      <input aria-label={`Receipt for line ${index + 1}`} type="file" disabled={busy} onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (!file) return;
+                        void run(() => storeReceipt(index, file));
+                      }} />
+                    </label>
+                  )}
+                </div>
+              );
+            })}
+            {companyLines.length > 0 && <p className="muted">Company-paid expenses stay on this week and are not part of this reimbursement form.</p>}
+            {companyLines.map((line) => (
+              <div key={line.lineId}>
+                <p>{line.item} · Company-paid · Receipt {expenseReceiptAttached(line.receipts) ? 'attached' : 'missing'}</p>
+                {line.receipts.map((receipt) => (
+                  receipt.storagePath ? (
+                    <button key={receipt.receiptId} type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', receipt.storagePath!, receipt.fileName, 'expenses/receipt')}>{receipt.fileName}</button>
+                  ) : <p key={receipt.receiptId} className="muted">Receipt on file. The file stays private to the owner, an admin, and a final approver.</p>
+                ))}
+              </div>
+            ))}
+            {active?.formPdfPath ? (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', active.formPdfPath!, 'expense-reimbursement.pdf', 'expenses/form')}>Open stored form</button>
+            ) : active?.formStored ? (
+              <p className="muted">The completed form is stored with this week. The file stays private to the owner, an admin, and a final approver.</p>
+            ) : null}
+          </Card>}
+          {editable && (
+            <div className="actions">
+              <button type="button" className="btn" disabled={busy || !pdfBytes} onClick={() => void run(async () => {
+                await commit('draft', mine?.declaration === 'none' ? 'none' : 'lines');
+                setMessage('Saved the draft. This week is not filed.');
+              })}>Save draft</button>
+              <button type="button" className="btn btn-ghost" disabled={busy || !pdfBytes} onClick={() => void requestFiling('none')}>No expenses this week</button>
+              {mine?.declaration === 'none' && week && (
+                <button type="button" className="btn btn-ghost" disabled={busy || !pdfBytes} onClick={() => void run(async () => {
+                  const fields = await pdfRef.current?.readFields();
+                  if (!fields || !week) throw new Error('The reimbursement form is still loading. Wait for it to appear, then try again.');
+                  const prepared = prepareExpenseForm({
+                    fields,
+                    lineIds: lineIdsRef.current,
+                    week,
+                    today: chicagoCivilDate(new Date()),
+                    declaration: 'lines',
+                    intent: 'draft',
+                    profileName: me?.full_name ?? '',
+                  });
+                  await saveExpenseDraft({
+                    weekStart: week.weekStart,
+                    declaration: 'lines',
+                    contractorName: prepared.contractorName,
+                    reportDate: prepared.reportDate,
+                    location: prepared.location,
+                    signature: prepared.signature,
+                    signedOn: prepared.signedOn,
+                  });
+                  setMessage('Saved the expense week.');
+                })}>Record expenses</button>
+              )}
+              <button type="button" className="btn" disabled={busy || !pdfBytes} onClick={() => void requestFiling('lines')}>Submit</button>
+            </div>
+          )}
+          {record && <p className="muted">Changes after submission are not available.</p>}
+          {active && active.events.length > 0 && (
+            <ol className="plain">
+              {active.events.map((event) => (
+                <li key={event.eventId}>{expenseEventLabel(event.action)} by {event.actorCode} at {formatDateTime(event.createdAt)}{event.note ? ` — ${event.note}` : ''}</li>
+              ))}
+            </ol>
+          )}
+          {canReview && (
+            <Card title="Review" sub="First approval and final approval are separate.">
+              {workspace.review.length === 0 ? <Empty>Nothing is waiting for your review.</Empty> : workspace.review.map((item) => {
+                const total = expenseLinesTotal(item.lines.map((line) => line.amount));
+                return (
+                  <div key={item.submissionId}>
+                    <h3>{item.contractorName}</h3>
+                    <p className="muted">{item.employeeCode} · {formatRange(item.weekStart, item.weekEnd)}</p>
+                    <p>{expenseSubmissionStatusText(item)}</p>
+                    {item.declaration === 'none' ? <p>No expenses this week.</p> : (
+                      <p>Personal reimbursement {money(expensePayerTotal(item.lines, 'personal'))} · Company-paid {money(expensePayerTotal(item.lines, 'company'))} · Total {money(total)}</p>
+                    )}
+                    {item.formPdfPath ? (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', item.formPdfPath!, 'expense-reimbursement.pdf', 'expenses/form')}>Open completed form</button>
+                    ) : item.formStored ? (
+                      <p className="muted">The completed form is stored with this week. The file stays private to the owner, an admin, and a final approver.</p>
+                    ) : <p className="muted">The completed form has not been stored.</p>}
+                    {item.lines.map((line) => (
+                      <div key={line.lineId}>
+                        <p>{line.item} · Receipt {expenseReceiptAttached(line.receipts) ? 'attached' : 'missing'}</p>
+                        {line.receipts.map((receipt) => (
+                          receipt.storagePath ? (
+                            <button key={receipt.receiptId} type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', receipt.storagePath!, receipt.fileName, 'expenses/receipt')}>{receipt.fileName}</button>
+                          ) : <p key={receipt.receiptId} className="muted">Receipt on file. The file stays private to the owner, an admin, and a final approver.</p>
+                        ))}
+                      </div>
+                    ))}
+                    <ReviewActions
+                      submission={item}
+                      busy={busy}
+                      canFirst={Boolean(me && allows(me.roles, 'expense.first_approve'))}
+                      canFinal={Boolean(me && allows(me.roles, 'expense.final_approve'))}
+                      canRecordPayment={Boolean(me && (allows(me.roles, 'expense.final_approve') || me.roles.includes('admin')))}
+                      onFirst={() => void run(async () => {
+                        await firstApproveExpense(item.submissionId);
+                        setMessage('First approval recorded. This is not final approval.');
+                      })}
+                      onFinal={() => void run(async () => {
+                        await finalApproveExpense(item.submissionId);
+                        setMessage('Final approval recorded. This is not a payment.');
+                      })}
+                      onReturn={(reason) => void run(async () => {
+                        await returnExpenseForCorrection(item.submissionId, reason);
+                        setMessage('Returned for correction. The same report stays open.');
+                      })}
+                      onPay={(amount, paidOn) => void run(async () => {
+                        await recordExpensePayment(item.submissionId, amount, paidOn);
+                        setMessage('Recorded the reimbursement payment. This is separate from approval.');
+                      })}
+                    />
+                  </div>
+                );
+              })}
             </Card>
           )}
         </>
@@ -380,119 +512,50 @@ export default function Expenses() {
   );
 }
 
-function ExpenseRow({
-  row,
-  week,
-  editable,
-  busy,
-  onChange,
-  onRemove,
-  onAttach,
-  rowLabel,
-}: {
-  row: DraftRow;
-  week: ReportingWeek;
-  editable: boolean;
-  busy: boolean;
-  onChange: (row: DraftRow) => void;
-  onRemove: () => void;
-  onAttach: (file: File) => void;
-  rowLabel: number;
-}) {
-  const [file, setFile] = useState<File | null>(null);
-  const attached = expenseReceiptAttached(row.receipts);
-  return (
-    <div className="expense-row">
-      <Field label="Date">
-        <input type="date" aria-label={`Date ${rowLabel}`} value={row.spentOn} min={week.weekStart} max={week.weekEnd} disabled={!editable} onChange={(event) => onChange({ ...row, spentOn: event.target.value })} />
-      </Field>
-      <Field label="Expense item">
-        <input aria-label={`Expense item ${rowLabel}`} value={row.item} disabled={!editable} onChange={(event) => onChange({ ...row, item: event.target.value })} />
-      </Field>
-      <Field label="Description">
-        <input aria-label={`Description ${rowLabel}`} value={row.details} disabled={!editable} onChange={(event) => onChange({ ...row, details: event.target.value })} />
-      </Field>
-      <Field label="Paid by">
-        <select aria-label={`Paid by ${rowLabel}`} value={row.payer} disabled={!editable} onChange={(event) => onChange({ ...row, payer: event.target.value as DraftRow['payer'] })}>
-          <option value="personal">Reimbursement</option>
-          <option value="company">Company-paid</option>
-        </select>
-      </Field>
-      <Field label="Amount">
-        <input className="num" aria-label={`Amount ${rowLabel}`} inputMode="decimal" value={row.amount} disabled={!editable} onChange={(event) => onChange({ ...row, amount: event.target.value })} />
-      </Field>
-      <div className="receipt-cell">
-        <span>{attached ? 'Yes' : 'No'}</span>
-        {row.receipts.map((receipt) => (
-          receipt.storagePath ? (
-            <button key={receipt.receiptId} type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', receipt.storagePath!, receipt.fileName, 'expenses/receipt')}>
-              {receipt.fileName}
-            </button>
-          ) : (
-            <span key={receipt.receiptId}>Receipt on file. The file stays private to the owner, an admin, and a final approver.</span>
-          )
-        ))}
-        {editable && row.lineId && (
-          <>
-            <input aria-label={`Receipt for row ${rowLabel}`} type="file" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-            <button type="button" className="btn btn-ghost btn-sm" disabled={!file || busy} onClick={() => file && onAttach(file)}>Attach receipt</button>
-          </>
-        )}
-        {editable && !row.lineId && <span className="muted">Save to attach</span>}
-      </div>
-      {editable && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onRemove}>Remove</button>}
-    </div>
-  );
-}
-
-function ReviewItem({
-  submission,
-  busy,
-  canFirst,
-  canFinal,
-  onFirst,
-  onFinal,
+function ReviewActions({
+  submission, busy, canFirst, canFinal, canRecordPayment, onFirst, onFinal, onReturn, onPay,
 }: {
   submission: ExpenseSubmission;
   busy: boolean;
   canFirst: boolean;
   canFinal: boolean;
+  canRecordPayment: boolean;
   onFirst: () => void;
   onFinal: () => void;
+  onReturn: (reason: string) => void;
+  onPay: (amount: string, paidOn: string) => void;
 }) {
-  const total = expenseLinesTotal(submission.lines.map((line) => line.amount));
+  const personal = expensePayerTotal(submission.lines, 'personal');
+  const canReturn = !submission.payment && (
+    (canFirst && submission.status === 'submitted')
+    || (canFinal && (submission.status === 'first_approved' || submission.status === 'final_approved'))
+  );
+  const canPay = canRecordPayment && submission.status === 'final_approved' && submission.declaration === 'lines' && personal !== '0.00' && !submission.payment;
+  const [reason, setReason] = useState('');
+  const [paidOn, setPaidOn] = useState(() => chicagoCivilDate(new Date()));
   return (
-    <article>
-      <p><strong>{submission.contractorName}</strong> · {submission.employeeCode} · {formatRange(submission.weekStart, submission.weekEnd)}</p>
-      <p>{expenseSubmissionStatusText(submission)}</p>
-      <p>Report date {submission.reportDate ?? '—'} · Location {submission.location ?? '—'}</p>
-      {submission.declaration === 'none' ? <p>No expenses this week.</p> : (
-        <ul className="plain">
-          {submission.lines.map((line) => (
-            <li key={line.lineId}>
-              {line.spentOn} · {line.item} · {line.details} · {line.payer === 'company' ? 'Company-paid' : 'Reimbursement'} · {money(line.amount)}
-              {' · Receipt attached '}
-              {expenseReceiptAttached(line.receipts) ? 'Yes' : 'No'}
-              {line.receipts.map((receipt) => (
-                <span key={receipt.receiptId}>
-                  {' '}
-                  {receipt.storagePath ? (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => viewFile('receipts', receipt.storagePath!, receipt.fileName, 'expenses/receipt')}>{receipt.fileName}</button>
-                  ) : (
-                    <span>Receipt on file. The file stays private to the owner, an admin, and a final approver.</span>
-                  )}
-                </span>
-              ))}
-            </li>
-          ))}
-        </ul>
+    <>
+      {canFirst && submission.status === 'submitted' && (
+        <button type="button" className="btn" disabled={busy} onClick={onFirst}>First approval</button>
       )}
-      <p><strong>Total {money(total)}</strong> · Personal reimbursement {money(expensePayerTotal(submission.lines, 'personal'))} · Company-paid {money(expensePayerTotal(submission.lines, 'company'))}</p>
-      <p>Contractor signature {submission.signature ?? '—'} · Signature date {submission.signedOn ?? '—'}</p>
-      <div className="actions">
-        {canFirst && submission.status === 'submitted' && <button type="button" className="btn" disabled={busy} onClick={onFirst}>First approval</button>}
-        {canFinal && submission.status === 'first_approved' && <button type="button" className="btn" disabled={busy} onClick={onFinal}>Final approval</button>}
-      </div>
-    </article>
+      {canFinal && submission.status === 'first_approved' && (
+        <button type="button" className="btn" disabled={busy} onClick={onFinal}>Final approval</button>
+      )}
+      {canReturn && (
+        <label>
+          Correction reason
+          <input value={reason} onChange={(event) => setReason(event.target.value)} />
+          <button type="button" className="btn btn-ghost" disabled={busy || reason.trim() === ''} onClick={() => onReturn(reason.trim())}>Return for correction</button>
+        </label>
+      )}
+      {canPay && (
+        <label>
+          Payment date
+          <input type="date" value={paidOn} onChange={(event) => setPaidOn(event.target.value)} />
+          <button type="button" className="btn" disabled={busy} onClick={() => onPay(personal, paidOn)}>Record payment {money(personal)}</button>
+        </label>
+      )}
+      {submission.payment && <p className="muted">Paid {money(submission.payment.amount)} on {submission.payment.paidOn} by {submission.payment.recordedByCode}.</p>}
+    </>
   );
 }

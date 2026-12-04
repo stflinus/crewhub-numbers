@@ -112,5 +112,8 @@ assert.equal(panel.includes('Net Profit/Loss'), true);
 assert.equal(panel.includes('We Got Paid'), true);
 assert.equal(panel.includes('A blank amount has not been entered, and $0.00 is a confirmed zero.'), true);
 assert.equal(panel.includes('set_show_expense') || panel.includes('saveShowExpense'), true);
+assert.equal(panel.includes('Paid reimbursements'), true);
+assert.equal(panel.includes('not added to the show category totals'), true);
+assert.equal(migration.includes('expense_payments'), false);
 
 console.log('profit loss tests passed');

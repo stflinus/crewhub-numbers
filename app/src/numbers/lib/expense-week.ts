@@ -125,6 +125,18 @@ export function expenseWeekStanding(
   };
 }
 
+/** The earliest owed week that is missing or still a draft. A draft is not filed. */
+export function oldestOpenExpenseWeek(
+  statuses: Readonly<Record<string, ExpenseCompletion>>,
+  civilToday: string,
+): ReportingWeek | null {
+  for (const weekEnd of owedExpenseFridays(civilToday)) {
+    const status = statuses[weekEnd] ?? 'missing';
+    if (status === 'missing' || status === 'draft') return reportingWeekContaining(weekEnd);
+  }
+  return null;
+}
+
 export function expenseComplianceFor(
   statuses: Readonly<Record<string, ExpenseCompletion>>,
   civilToday: string,

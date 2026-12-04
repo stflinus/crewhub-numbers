@@ -1,9 +1,16 @@
+import { interpretPaidReimbursements, type PaidReimbursement } from '../../../app/src/numbers/lib/parse-expenses';
 import {
   interpretShowProfitLoss,
   type ShowExpenseCategory,
   type ShowProfitLoss,
 } from '../../../app/src/numbers/lib/parse-profit-loss';
 import { supabase } from './supabase';
+
+export async function loadPaidReimbursements(): Promise<PaidReimbursement[]> {
+  const { data, error } = await supabase.rpc('paid_reimbursements');
+  if (error) throw new Error(error.message || 'Paid reimbursements could not be loaded.');
+  return interpretPaidReimbursements(data);
+}
 
 export async function loadShowProfitLoss(): Promise<ShowProfitLoss[]> {
   const { data, error } = await supabase.rpc('show_profit_loss');

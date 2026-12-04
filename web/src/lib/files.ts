@@ -5,6 +5,24 @@ export type Bucket = 'pay-docs' | 'trip-docs' | 'receipts';
 
 export const safeFileName = (name: string) => name.replace(/[^\w.\- ]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
 
+export async function uploadExpenseForm(personId: string, bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const file = new File([copy], 'expense-reimbursement.pdf', { type: 'application/pdf' });
+  return uploadFile('receipts', personId, file);
+}
+
+export async function deleteReceiptFile(path: string): Promise<void> {
+  const { error } = await supabase.storage.from('receipts').remove([path]);
+  if (error) throw new Error(error.message || 'The receipt file could not be removed.');
+}
+
+export async function receiptPreview(path: string): Promise<string | null> {
+  const blob = await fetchBlob('receipts', path);
+  if (!blob.type.startsWith('image/')) return null;
+  return URL.createObjectURL(blob);
+}
+
 export async function uploadFile(bucket: Bucket, folder: string, file: File): Promise<string> {
   const path = `${folder}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
   const { error } = await supabase.storage.from(bucket).upload(path, file, {

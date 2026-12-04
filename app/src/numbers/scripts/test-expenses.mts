@@ -5,13 +5,31 @@ import {
   chicagoCivilDate,
   expenseComplianceFor,
   expenseWeekStanding,
+  oldestOpenExpenseWeek,
   owedExpenseFridays,
   reportingWeekContaining,
   shiftReportingWeek,
 } from '../lib/expense-week.ts';
 import {
+  expenseReceiptLabel,
+  expenseReceiptRowVisible,
+  lineIdsForSubmission,
+  normalizeExpenseDate,
+  prepareExpenseForm,
+  reimbursementModelFor,
+  syncExpenseRecords,
+} from '../lib/expense-form.ts';
+import {
+  buildReimbursementPdf,
+  readReimbursementPdf,
+  reimbursementAcroFormSummary,
+  reimbursementRowField,
+} from '../lib/reimbursement-pdf.ts';
+import { reimbursementViewerHtml } from '../lib/reimbursement-viewer.ts';
+import {
   EXPENSE_RULES,
   EXPENSE_UNRESOLVED_RULES,
+  expenseEventLabel,
   expenseLinesTotal,
   expensePayerTotal,
   expenseReceiptAttached,
@@ -19,6 +37,8 @@ import {
   expenseSubmissionStatusText,
   interpretExpenseList,
   interpretExpenseSubmission,
+  interpretPaidReimbursements,
+  formatExpenseAmount,
   normalizeExpenseAmount,
 } from '../lib/parse-expenses.ts';
 
@@ -75,6 +95,13 @@ assert.equal(expenseWeekStanding(due, '2026-12-16', 'submitted').reminder, false
 assert.equal(expenseWeekStanding(due, '2026-12-16', 'first_approved').complete, true);
 assert.equal(expenseWeekStanding(due, '2026-12-16', 'final_approved').locked, false);
 assert.equal(expenseWeekStanding('2026-11-27', '2026-12-16', 'missing').owed, false);
+assert.equal(oldestOpenExpenseWeek({}, '2026-12-03'), null);
+assert.deepEqual(oldestOpenExpenseWeek({}, '2026-12-04'), friday);
+assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'draft' }, '2026-12-04'), friday);
+assert.equal(oldestOpenExpenseWeek({ '2026-12-04': 'submitted' }, '2026-12-04'), null);
+assert.equal(oldestOpenExpenseWeek({ '2026-12-04': 'final_approved' }, '2026-12-04'), null);
+assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'draft' }, '2026-12-11'), friday);
+assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'submitted' }, '2026-12-11'), { weekStart: '2026-12-05', weekEnd: '2026-12-11' });
 assert.equal(expenseWeekStanding('2026-11-27', '2026-12-16', 'missing').locked, false);
 const standing = expenseComplianceFor({ '2026-12-04': 'draft' }, '2026-12-16');
 assert.equal(standing.locked, true);
@@ -166,13 +193,14 @@ const page = fs.readFileSync(new URL('../../../../web/src/pages/Expenses.tsx', i
 const app = fs.readFileSync(new URL('../../../../web/src/App.tsx', import.meta.url), 'utf8');
 const nav = fs.readFileSync(new URL('../../../../web/src/components/Layout.tsx', import.meta.url), 'utf8');
 assert.equal(page.includes('{EXPENSE_RULES}'), true);
-assert.equal(page.includes('{EXPENSE_UNRESOLVED_RULES}'), true);
+assert.equal(page.includes('EXPENSE_UNRESOLVED_RULES'), false);
+assert.equal(page.includes('Open rules'), false);
 assert.equal(page.includes('No expenses this week'), true);
 assert.equal(page.includes('cannot include a receipt'), true);
 assert.equal(page.includes('Access locked'), true);
-assert.equal(page.includes('Contractor name'), true);
-assert.equal(page.includes('Receipt attached'), true);
-assert.equal(page.includes('Contractor signature'), true);
+assert.equal(page.includes('Save draft'), true);
+assert.equal(page.includes('Open completed form'), true);
+assert.equal(page.includes('ExpensePdfFrame'), true);
 assert.equal(page.includes('This is not an approved reimbursement.'), true);
 assert.equal(migration.includes('report_date'), false);
 const formMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261203080000_expense_reimbursement_form.sql', import.meta.url), 'utf8');
@@ -200,24 +228,36 @@ assert.equal(nav.includes("label: 'Expenses'"), true);
 
 const mobile = fs.readFileSync(new URL('../app/(app)/expenses.tsx', import.meta.url), 'utf8');
 const expenseHome = fs.readFileSync(new URL('../components/expense-home.tsx', import.meta.url), 'utf8');
+const pdfEditor = fs.readFileSync(new URL('../components/expense-pdf-editor.tsx', import.meta.url), 'utf8');
+const pdfEditorWeb = fs.readFileSync(new URL('../components/expense-pdf-editor.web.tsx', import.meta.url), 'utf8');
 assert.equal(mobile.includes('ExpenseHome'), true);
 assert.equal(mobile.includes('expenseSubmissionPlaceholder'), false);
-assert.equal(expenseHome.includes('Contractor name'), true);
-assert.equal(expenseHome.includes('Receipt attached'), true);
+assert.equal(expenseHome.includes('ExpensePdfEditor'), true);
+assert.equal(expenseHome.includes('Open rules'), false);
+assert.equal(expenseHome.includes('EXPENSE_UNRESOLVED_RULES'), false);
 assert.equal(expenseHome.includes('No expenses this week'), true);
 assert.equal(expenseHome.includes('cannot include a receipt'), true);
 assert.equal(expenseHome.includes('{EXPENSE_RULES}'), true);
 assert.equal(expenseHome.includes('Access locked'), true);
-assert.equal(expenseHome.includes("from 'expo-crypto'"), true);
-assert.equal(expenseHome.includes('Crypto.randomUUID()'), true);
+assert.equal(expenseHome.includes('Save draft'), true);
+assert.equal(expenseHome.includes('>Submit<') || expenseHome.includes('title="Submit"'), true);
+assert.equal(expenseHome.includes('First approval'), true);
+assert.equal(expenseHome.includes('Final approval'), true);
 assert.equal(expenseHome.includes('crypto.randomUUID'), false);
+assert.equal(pdfEditor.includes("from 'expo-crypto'"), true);
+assert.equal(pdfEditor.includes('Crypto.randomUUID()'), true);
+assert.equal(pdfEditor.includes('crypto.randomUUID'), false);
+assert.equal(pdfEditorWeb.includes('Crypto.randomUUID()'), true);
+assert.equal(pdfEditorWeb.includes('crypto.randomUUID'), false);
 const receiptFiles = fs.readFileSync(new URL('../lib/expense-files.ts', import.meta.url), 'utf8');
 assert.equal(receiptFiles.includes("from 'expo-crypto'"), true);
 assert.equal(receiptFiles.includes('Crypto.randomUUID()'), true);
 assert.equal(receiptFiles.includes('crypto.randomUUID'), false);
 const dealStatus = fs.readFileSync(new URL('../lib/set-deal-status.ts', import.meta.url), 'utf8');
 assert.equal(dealStatus.includes('crypto'), false);
-assert.equal(page.includes('crypto.randomUUID()'), true);
+const pdfFrame = fs.readFileSync(new URL('../../../../web/src/components/ExpensePdfFrame.tsx', import.meta.url), 'utf8');
+assert.equal(pdfFrame.includes('crypto.randomUUID()'), true);
+assert.equal(page.includes('crypto.randomUUID'), false);
 const push = fs.readFileSync(new URL('../../lib/push.ts', import.meta.url), 'utf8');
 assert.equal(push.includes('setNotificationChannelAsync'), true);
 assert.equal(push.includes('vibrationPattern'), false);
@@ -227,5 +267,339 @@ assert.equal(push.includes('enableVibrate: true'), true);
 assert.equal(push.includes('AndroidImportance.HIGH'), true);
 assert.equal(push.includes('notification channel setup failed'), true);
 assert.equal(push.includes("p_area: 'app/notifications/channel'"), true);
+
+const formBytes = await buildReimbursementPdf({
+  contractorName: 'Test Rep',
+  reportDate: '2026-12-03',
+  location: 'Office',
+  signature: 'Test Rep',
+  signedOn: '2026-12-03',
+  lockAll: false,
+  lockRows: false,
+  rows: [
+    { spentOn: '2026-12-02', item: 'Parking', details: 'Airport parking', amount: '12.50', payer: 'personal', receiptAttached: true },
+    { spentOn: '2026-12-03', item: 'Supplies', details: 'Booth', amount: '1.00', payer: 'company', receiptAttached: false },
+  ],
+});
+const formSummary = await reimbursementAcroFormSummary(formBytes);
+assert.equal(formSummary.text > 0 && formSummary.checkboxes === 15 && formSummary.dropdowns === 15, true);
+assert.equal(formSummary.readOnlyReceipt, true);
+assert.equal(formSummary.readOnlyTotal, true);
+assert.equal(formSummary.readOnlyContractor, true);
+assert.equal(formSummary.readOnlySignature, true);
+assert.equal(formSummary.editableItem, true);
+assert.equal(formSummary.pageCount, 1);
+assert.ok(formSummary.lowestWidget > 36);
+const formRead = await readReimbursementPdf(formBytes);
+assert.equal(formRead.contractorName, 'Test Rep');
+assert.equal(formRead.rows[0].item, 'Parking');
+assert.equal(formRead.total, '13.50');
+assert.equal(formRead.rows[0].receiptAttached, true);
+assert.equal(formRead.rows[1].payer, 'personal');
+assert.equal(formRead.rows[1].receiptAttached, false);
+const blankBytes = await buildReimbursementPdf(reimbursementModelFor({
+  contractorName: 'Account Name',
+  submission: null,
+  lockAll: false,
+}));
+const blankRead = await readReimbursementPdf(blankBytes);
+assert.equal(blankRead.contractorName, 'Account Name');
+assert.equal(blankRead.reportDate, '');
+assert.equal(blankRead.location, '');
+assert.equal(blankRead.signature, '');
+assert.equal(blankRead.signedOn, '');
+assert.equal(blankRead.total, '');
+assert.equal(blankRead.rows.every((row) => row.spentOn === '' && row.item === '' && row.amount === ''), true);
+assert.equal(submission.formContractorName, null);
+const restored = reimbursementModelFor({ contractorName: 'Account Name', submission, lockAll: true });
+assert.equal(restored.contractorName, 'Account Name');
+assert.equal(restored.reportDate, '2026-12-03');
+assert.equal(restored.signature, 'Test Rep');
+assert.equal(restored.rows[0].item, 'Parking');
+assert.equal(restored.rows.some((row) => row.item === 'Supplies'), false);
+const cleared = reimbursementModelFor({
+  contractorName: 'Account Name',
+  submission: { ...submission, formContractorName: '', reportDate: null, location: null, signature: null, signedOn: null },
+  lockAll: false,
+});
+assert.equal(cleared.contractorName, 'Account Name');
+assert.equal(cleared.reportDate, '');
+assert.equal(cleared.signature, '');
+const ids = lineIdsForSubmission(submission, 15);
+assert.equal(ids[0], '33333333-3333-4333-8333-333333333333');
+assert.equal(ids.includes('66666666-6666-4666-8666-666666666666'), false);
+assert.equal(expenseReceiptLabel(0, ''), 'Line 1.');
+assert.equal(expenseReceiptLabel(0, 'Airport parking'), 'Line 1 — Airport parking.');
+assert.equal(expenseReceiptRowVisible(null, false, false), false);
+assert.equal(expenseReceiptRowVisible(null, true, false), true);
+assert.equal(expenseReceiptRowVisible(false, true, false), false);
+assert.equal(expenseReceiptRowVisible(false, false, true), true);
+assert.equal(expenseReceiptRowVisible(true, false, false), true);
+assert.equal(formatExpenseAmount('4'), '$4.00');
+assert.equal(formatExpenseAmount('$1,234.5'), '$1,234.50');
+assert.equal(formatExpenseAmount('12.50'), '$12.50');
+assert.equal(formatExpenseAmount('abc'), null);
+assert.equal(expenseReceiptLabel(1, 'Uber'), 'Line 2 — Uber.');
+const lockedBytes = await buildReimbursementPdf({
+  contractorName: 'Test Rep',
+  reportDate: '2026-12-03',
+  location: 'Office',
+  signature: 'Test Rep',
+  signedOn: '2026-12-03',
+  lockAll: true,
+  lockRows: false,
+  rows: [{ spentOn: '2026-12-02', item: 'Parking', details: 'Airport parking', amount: '12.50', payer: 'personal', receiptAttached: true }],
+});
+const lockedSummary = await reimbursementAcroFormSummary(lockedBytes);
+assert.equal(lockedSummary.editableItem, false);
+assert.equal(lockedSummary.readOnlyContractor, true);
+assert.equal(lockedSummary.readOnlySignature, true);
+assert.equal(normalizeExpenseDate('12/2/2026'), '2026-12-02');
+assert.equal(normalizeExpenseDate('2026-02-31'), null);
+const preparedFields = {
+  contractor_name: 'Edited Name',
+  report_date: '2026-12-03',
+  location: 'Office',
+  [reimbursementRowField(0, 'date')]: '12/02/2026',
+  [reimbursementRowField(0, 'item')]: 'Airport parking',
+  [reimbursementRowField(0, 'details')]: 'Airport parking',
+  [reimbursementRowField(0, 'amount')]: '$12.50',
+  [reimbursementRowField(0, 'receipt')]: true,
+};
+assert.throws(() => prepareExpenseForm({
+  fields: {
+    ...preparedFields,
+    [reimbursementRowField(0, 'item')]: 'Mileage',
+  },
+  lineIds: lineIdsForSubmission(null, 15),
+  week: friday,
+  today: '2026-12-04',
+  declaration: 'none',
+  intent: 'draft',
+  profileName: 'Account Name',
+}), /cannot include expense lines/);
+assert.throws(() => prepareExpenseForm({
+  fields: preparedFields,
+  lineIds: lineIdsForSubmission(null, 15),
+  week: friday,
+  today: '2026-12-04',
+  declaration: 'lines',
+  intent: 'submit',
+  profileName: 'Account Name',
+}), /Confirm the signature/);
+const prepared = prepareExpenseForm({
+  fields: preparedFields,
+  lineIds: lineIdsForSubmission(null, 15),
+  week: friday,
+  today: '2026-12-04',
+  declaration: 'lines',
+  intent: 'submit',
+  profileName: 'Account Name',
+  signatureStamp: { name: 'Test Rep', date: '2026-12-04' },
+});
+assert.equal(prepared.contractorName, 'Account Name');
+assert.equal(prepared.reportDate, '2026-12-04');
+const drafted = prepareExpenseForm({
+  fields: preparedFields,
+  lineIds: lineIdsForSubmission(null, 15),
+  week: friday,
+  today: '2026-12-04',
+  declaration: 'lines',
+  intent: 'draft',
+  profileName: 'Account Name',
+});
+assert.equal(drafted.reportDate, null);
+assert.equal(drafted.signature, null);
+const otherItem = prepareExpenseForm({
+  fields: {
+    ...preparedFields,
+    [reimbursementRowField(0, 'item')]: 'Other',
+    [reimbursementRowField(0, 'item_other')]: 'Toll',
+  },
+  lineIds: lineIdsForSubmission(null, 15),
+  week: friday,
+  today: '2026-12-04',
+  declaration: 'lines',
+  intent: 'draft',
+  profileName: 'Account Name',
+});
+assert.equal(otherItem.rows[0].item, 'Toll');
+assert.equal(prepared.signature, 'Test Rep');
+assert.equal(prepared.signedOn, '2026-12-04');
+assert.equal(prepared.rows.length, 1);
+assert.equal(prepared.rows[0].spentOn, '2026-12-02');
+assert.equal(prepared.rows[0].amount, '12.50');
+assert.equal(prepared.rows[0].payer, 'personal');
+assert.equal('receiptAttached' in prepared.rows[0], false);
+const stored = new Map<string, { lineId: string; item: string; amount: string }>();
+let sequence = 0;
+const api = {
+  async saveExpenseDraft() {
+    return interpretExpenseSubmission({
+      ...submission,
+      status: 'draft',
+      lines: [...stored.values()].map((line) => ({
+        lineId: line.lineId,
+        payer: 'personal',
+        amount: line.amount,
+        details: 'Airport parking',
+        spentOn: '2026-12-02',
+        item: line.item,
+        showId: null,
+        showName: null,
+        projectName: 'Office',
+        receipts: [],
+      })),
+      events: [],
+    });
+  },
+  async addExpenseLine(input: { item: string; amount: string }) {
+    const lineId = `line-${sequence += 1}`;
+    stored.set(lineId, { lineId, item: input.item, amount: input.amount });
+    return api.saveExpenseDraft();
+  },
+  async updateExpenseLine(input: { lineId: string; item: string; amount: string }) {
+    stored.set(input.lineId, { lineId: input.lineId, item: input.item, amount: input.amount });
+    return api.saveExpenseDraft();
+  },
+  async removeExpenseLine(lineId: string) {
+    stored.delete(lineId);
+    return api.saveExpenseDraft();
+  },
+};
+const firstSave = await syncExpenseRecords(api, {
+  weekStart: friday.weekStart,
+  declaration: 'lines',
+  prepared: { ...prepared, rows: [{ ...prepared.rows[0], lineId: null }] },
+});
+assert.equal(firstSave.lines.length, 1);
+const retry = await syncExpenseRecords(api, {
+  weekStart: friday.weekStart,
+  declaration: 'lines',
+  prepared: { ...prepared, rows: [{ ...prepared.rows[0], lineId: firstSave.lines[0].lineId, amount: '13.00' }] },
+});
+assert.equal(stored.size, 1);
+assert.equal(retry.lines[0].lineId, firstSave.lines[0].lineId);
+assert.equal(retry.lines[0].amount, '13.00');
+const renamed = await syncExpenseRecords(api, {
+  weekStart: friday.weekStart,
+  declaration: 'lines',
+  prepared: { ...prepared, rows: [{ ...prepared.rows[0], lineId: firstSave.lines[0].lineId, item: 'Uber' }] },
+});
+assert.equal(renamed.lines[0].lineId, firstSave.lines[0].lineId);
+assert.equal(renamed.lines[0].item, 'Uber');
+assert.equal(stored.size, 1);
+let removedCompany = false;
+const companyApi = {
+  async saveExpenseDraft() {
+    return interpretExpenseSubmission({
+      ...submission,
+      status: 'draft',
+      lines: submission.lines,
+      events: [],
+    });
+  },
+  async addExpenseLine() {
+    return companyApi.saveExpenseDraft();
+  },
+  async updateExpenseLine() {
+    return companyApi.saveExpenseDraft();
+  },
+  async removeExpenseLine(lineId: string) {
+    if (lineId === '66666666-6666-4666-8666-666666666666') removedCompany = true;
+    return companyApi.saveExpenseDraft();
+  },
+};
+const keptCompany = await syncExpenseRecords(companyApi, {
+  weekStart: friday.weekStart,
+  declaration: 'lines',
+  prepared: { ...prepared, rows: [{ ...prepared.rows[0], lineId: '33333333-3333-4333-8333-333333333333' }] },
+});
+assert.equal(removedCompany, false);
+assert.equal(keptCompany.lines.some((line) => line.payer === 'company'), true);
+const viewer = reimbursementViewerHtml();
+assert.equal(viewer.includes('AnnotationLayer'), true);
+assert.equal(viewer.includes('renderForms: true'), true);
+assert.equal(viewer.includes('contractor_name'), true);
+assert.equal(viewer.includes('pdfjs-dist@4.10.38'), true);
+assert.equal(viewer.includes("type: 'items'"), true);
+assert.equal(viewer.includes("element.type = 'date'"), true);
+assert.equal(viewer.includes("intent: 'print'"), true);
+assert.equal(viewer.includes("element.removeAttribute('maxlength')"), true);
+assert.equal(viewer.includes('id="date-popup"'), true);
+assert.equal(viewer.includes("timeZone: 'America/Chicago'"), true);
+assert.equal(viewer.includes('iso >= weekStart && iso <= weekEnd'), true);
+assert.equal(viewer.includes('function usd'), true);
+assert.equal(expenseHome.includes('expenseReceiptRowVisible'), true);
+assert.equal(viewer.includes("select.value === 'Other'"), true);
+assert.equal(viewer.includes('Paid by'), false);
+assert.equal(viewer.includes('<img'), false);
+const pdfMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204120000_expense_form_pdf.sql', import.meta.url), 'utf8');
+assert.equal(pdfMigration.includes('form_pdf_path'), true);
+assert.equal(pdfMigration.includes('save_expense_form_pdf'), true);
+assert.equal(pdfMigration.includes('the completed reimbursement form was not stored'), true);
+assert.equal(pdfMigration.includes('formStored'), true);
+assert.equal(pdfMigration.includes("bucket_id = 'receipts'"), true);
+assert.equal(pdfMigration.includes('expense.final_approve'), false);
+const personalMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204150000_expense_form_personal.sql', import.meta.url), 'utf8');
+assert.equal(personalMigration.includes('form_contractor_name'), true);
+assert.equal(personalMigration.includes('formContractorName'), true);
+assert.equal(personalMigration.includes("line.payer = 'personal'"), true);
+assert.equal(personalMigration.includes('a week with no expenses cannot include lines'), true);
+assert.equal(personalMigration.includes('the completed reimbursement form was not stored'), true);
+const orderMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204170000_expense_filing_order.sql', import.meta.url), 'utf8');
+assert.equal(orderMigration.includes('file the earlier reporting week before this one'), true);
+assert.equal(orderMigration.includes('a future expense week is not open'), true);
+assert.equal(orderMigration.includes("date '2026-12-04'"), true);
+assert.equal(orderMigration.includes("new.status = 'draft'"), true);
+const paymentMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204190000_expense_return_and_payment.sql', import.meta.url), 'utf8');
+assert.equal(paymentMigration.includes('a paid reimbursement cannot be returned'), true);
+assert.equal(paymentMigration.includes('this reimbursement is already paid'), true);
+assert.equal(paymentMigration.includes('the payment amount must match the personal reimbursement'), true);
+assert.equal(paymentMigration.includes('insert into public.expense_payments'), true);
+assert.equal(paymentMigration.includes('final_approve_expense'), false);
+assert.equal(paymentMigration.includes("tg_op = 'INSERT' or old.status = 'draft'"), true);
+assert.equal(paymentMigration.includes('not added to show category'), true);
+assert.equal(paymentMigration.includes('primary key'), true);
+assert.equal(
+  expenseSubmissionStatusText({ status: 'draft', declaration: 'lines', lines: [], returnReason: 'Need a receipt' }),
+  'Returned for correction: Need a receipt This week is not filed.',
+);
+assert.equal(
+  expenseSubmissionStatusText({
+    status: 'final_approved',
+    declaration: 'lines',
+    lines: submission.lines,
+    payment: { amount: '12.50', paidOn: '2026-12-04', recordedByCode: 'TEST-FINAL' },
+  }),
+  'Paid 12.50 on 2026-12-04. Recorded by TEST-FINAL.',
+);
+assert.equal(interpretPaidReimbursements([{
+  submissionId: submission.submissionId,
+  employeeCode: 'TEST-REP',
+  weekStart: '2026-11-28',
+  weekEnd: '2026-12-04',
+  amount: '12.50',
+  paidOn: '2026-12-04',
+  recordedByCode: 'TEST-ADMIN',
+}]).length, 1);
+const returned = interpretExpenseSubmission({
+  ...submission,
+  status: 'draft',
+  returnReason: 'Need a receipt',
+  events: [{ ...submission.events[0], action: 'returned', note: 'Need a receipt' }],
+});
+assert.equal(returned.events[0].note, 'Need a receipt');
+assert.equal(returned.payment, null);
+assert.equal(expenseEventLabel('returned'), 'Returned for correction');
+const itemMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204210000_expense_item_and_receipt.sql', import.meta.url), 'utf8');
+assert.equal(itemMigration.includes('report_date = null'), true);
+assert.equal(itemMigration.includes('report_date = v_today'), true);
+assert.equal(itemMigration.includes('remove_expense_receipt'), true);
+assert.equal(itemMigration.includes('receipts_owner_delete'), true);
+assert.equal(itemMigration.includes('expense_payments'), false);
+assert.equal(expenseHome.includes('Preview'), true);
+assert.equal(expenseHome.includes('Replace'), true);
+assert.equal(expenseHome.includes('Remove'), true);
 
 console.log('expense tests passed');

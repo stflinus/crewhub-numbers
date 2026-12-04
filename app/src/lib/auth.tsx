@@ -37,7 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupError(null);
       return;
     }
-    setMe((current) => (current && current.user_id !== s.user.id ? null : current));
+    setMe((current) => (
+      current?.user_id && current.user_id !== s.user.id ? null : current
+    ));
     try {
       const { data: id, error } = await supabase.rpc('link_my_account');
       if (profileRequest.current !== request) return;
@@ -63,8 +65,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (profile.error) throw profile.error;
       const row = profileRow(profile.data);
+      const person = row ? personFromProfile(row) : null;
+      if (person && !person.user_id) person.user_id = s.user.id;
       setSetupError(null);
-      setMe(row ? personFromProfile(row) : null);
+      setMe(person);
     } catch (err) {
       if (profileRequest.current !== request) return;
       setMe(null);

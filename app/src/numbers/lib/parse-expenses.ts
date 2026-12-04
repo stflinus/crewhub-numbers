@@ -7,7 +7,7 @@ export const EXPENSE_UNRESOLVED_RULES =
 export type ExpenseDeclaration = 'lines' | 'none';
 export type ExpenseStatus = 'draft' | 'submitted' | 'first_approved' | 'final_approved';
 export type ExpensePayer = 'company' | 'personal';
-export type ExpenseEventAction = 'submitted' | 'first_approved' | 'final_approved';
+export type ExpenseEventAction = 'submitted' | 'first_approved' | 'final_approved' | 'returned';
 
 export interface ExpenseReceipt {
   receiptId: string;
@@ -33,6 +33,23 @@ export interface ExpenseEvent {
   action: ExpenseEventAction;
   createdAt: string;
   actorCode: string;
+  note: string | null;
+}
+
+export interface ExpensePayment {
+  amount: string;
+  paidOn: string;
+  recordedByCode: string;
+}
+
+export interface PaidReimbursement {
+  submissionId: string;
+  employeeCode: string;
+  weekStart: string;
+  weekEnd: string;
+  amount: string;
+  paidOn: string;
+  recordedByCode: string;
 }
 
 export interface ExpenseSubmission {
@@ -45,10 +62,15 @@ export interface ExpenseSubmission {
   employeeId: string;
   employeeCode: string;
   contractorName: string;
+  formContractorName: string | null;
   reportDate: string | null;
   location: string | null;
   signature: string | null;
   signedOn: string | null;
+  formPdfPath: string | null;
+  formStored: boolean;
+  returnReason: string | null;
+  payment: ExpensePayment | null;
   lines: ExpenseLine[];
   events: ExpenseEvent[];
 }
@@ -86,7 +108,13 @@ export function expenseStatusText(status: ExpenseStatus, declaration: ExpenseDec
     : 'Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.';
 }
 
-export function expenseSubmissionStatusText(submission: Pick<ExpenseSubmission, 'status' | 'declaration' | 'lines'>): string {
+export function expenseSubmissionStatusText(submission: Pick<ExpenseSubmission, 'status' | 'declaration' | 'lines'> & Partial<Pick<ExpenseSubmission, 'payment' | 'returnReason'>>): string {
+  if (submission.payment) {
+    return `Paid ${submission.payment.amount} on ${submission.payment.paidOn}. Recorded by ${submission.payment.recordedByCode}.`;
+  }
+  if (submission.status === 'draft' && submission.returnReason) {
+    return `Returned for correction: ${submission.returnReason} This week is not filed.`;
+  }
   if (submission.status !== 'final_approved' || submission.declaration !== 'lines') {
     return expenseStatusText(submission.status, submission.declaration);
   }
@@ -116,6 +144,15 @@ export function normalizeExpenseAmount(value: string): string | null {
   return expenseAmountCents(amount) === null ? null : amount;
 }
 
+/** USD display for an expense amount. The stored value stays a plain decimal. */
+export function formatExpenseAmount(value: string): string | null {
+  const normalized = normalizeExpenseAmount(value.trim().replace(/[$,]/g, ''));
+  if (!normalized) return null;
+  const [dollars, cents] = normalized.split('.');
+  const grouped = dollars.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `$${grouped}.${cents}`;
+}
+
 function centsText(cents: number): string {
   return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 }
@@ -131,6 +168,7 @@ export function expensePayerTotal(lines: readonly Pick<ExpenseLine, 'payer' | 'a
 export function expenseEventLabel(action: ExpenseEventAction): string {
   if (action === 'submitted') return 'Submitted';
   if (action === 'first_approved') return 'First approval';
+  if (action === 'returned') return 'Returned for correction';
   return 'Final approval';
 }
 
@@ -149,6 +187,12 @@ function textValue(value: unknown, label: string): string {
 function optionalText(value: unknown, label: string): string | null {
   if (value === null) return null;
   return textValue(value, label);
+}
+
+function storedContractorName(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value !== 'string' || value.length > 120) throw new Error('contractor name on the form is missing');
+  return value;
 }
 
 function optionalDate(value: unknown, label: string): string | null {
@@ -198,9 +242,23 @@ function event(value: unknown): ExpenseEvent {
   const row = objectValue(value, 'expense history');
   return {
     eventId: textValue(row.eventId, 'expense history id'),
-    action: oneOf(row.action, ['submitted', 'first_approved', 'final_approved'] as const, 'expense history action'),
+    action: oneOf(row.action, ['submitted', 'first_approved', 'final_approved', 'returned'] as const, 'expense history action'),
     createdAt: textValue(row.createdAt, 'expense history time'),
     actorCode: textValue(row.actorCode, 'expense history actor'),
+    note: row.note == null ? null : textValue(row.note, 'expense history note'),
+  };
+}
+
+function payment(value: unknown): ExpensePayment {
+  const row = objectValue(value, 'reimbursement payment');
+  const amount = textValue(row.amount, 'reimbursement payment amount');
+  const paidOn = optionalDate(row.paidOn, 'payment date');
+  if (!AMOUNT.test(amount)) throw new Error('reimbursement payment amount is not valid');
+  if (!paidOn) throw new Error('payment date is missing');
+  return {
+    amount,
+    paidOn,
+    recordedByCode: textValue(row.recordedByCode, 'payment recorder'),
   };
 }
 
@@ -220,13 +278,40 @@ export function interpretExpenseSubmission(value: unknown): ExpenseSubmission {
     employeeId: textValue(row.employeeId, 'expense employee'),
     employeeCode: textValue(row.employeeCode, 'expense employee code'),
     contractorName: textValue(row.contractorName, 'contractor name'),
+    formContractorName: storedContractorName(row.formContractorName),
     reportDate: optionalDate(row.reportDate, 'report date'),
     location: optionalText(row.location, 'location'),
     signature: optionalText(row.signature, 'contractor signature'),
     signedOn: optionalDate(row.signedOn, 'signature date'),
+    formPdfPath: row.formPdfPath == null ? null : textValue(row.formPdfPath, 'completed form'),
+    formStored: row.formStored === true,
+    returnReason: row.returnReason == null ? null : textValue(row.returnReason, 'correction reason'),
+    payment: row.payment == null ? null : payment(row.payment),
     lines: row.lines.map(line),
     events: row.events.map(event),
   };
+}
+
+export function interpretPaidReimbursements(value: unknown): PaidReimbursement[] {
+  if (!Array.isArray(value)) throw new Error('paid reimbursements are not a list');
+  return value.map((item) => {
+    const row = objectValue(item, 'paid reimbursement');
+    const amount = textValue(row.amount, 'paid reimbursement amount');
+    const weekStart = textValue(row.weekStart, 'paid reimbursement week');
+    const weekEnd = textValue(row.weekEnd, 'paid reimbursement week end');
+    const paidOn = optionalDate(row.paidOn, 'payment date');
+    if (!AMOUNT.test(amount)) throw new Error('paid reimbursement amount is not valid');
+    if (!DATE.test(weekStart) || !DATE.test(weekEnd) || !paidOn) throw new Error('paid reimbursement date is not valid');
+    return {
+      submissionId: textValue(row.submissionId, 'paid reimbursement id'),
+      employeeCode: textValue(row.employeeCode, 'paid reimbursement employee'),
+      weekStart,
+      weekEnd,
+      amount,
+      paidOn,
+      recordedByCode: textValue(row.recordedByCode, 'payment recorder'),
+    };
+  });
 }
 
 export function interpretExpenseList(value: unknown): ExpenseSubmission[] {

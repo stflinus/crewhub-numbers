@@ -9,8 +9,10 @@ import {
   type ShowExpenseCategory,
   type ShowProfitLoss,
 } from '../../../app/src/numbers/lib/parse-profit-loss';
+import { expenseLinesTotal, type PaidReimbursement } from '../../../app/src/numbers/lib/parse-expenses';
 import { Card, Empty, PageHeader, Spinner } from '../components/ui';
-import { loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
+import { formatRange } from '../lib/dates';
+import { loadPaidReimbursements, loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
 
 const ALL_SHOWS = 'all';
 const MISSING_COST_NOTICE = 'Some costs are missing. A blank amount has not been entered, and $0.00 is a confirmed zero. Total expenses and net profit/loss stay blank until every category is entered.';
@@ -28,6 +30,7 @@ function amountText(amount: string | null): string {
 
 export default function ProfitLoss() {
   const [shows, setShows] = useState<ShowProfitLoss[] | null>(null);
+  const [paid, setPaid] = useState<PaidReimbursement[] | null>(null);
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -44,6 +47,11 @@ export default function ProfitLoss() {
     void load().catch((caught: unknown) => {
       setError(caught instanceof Error ? caught.message : 'Show profit and loss could not be loaded.');
     });
+    void loadPaidReimbursements()
+      .then(setPaid)
+      .catch((caught: unknown) => {
+        setError(caught instanceof Error ? caught.message : 'Paid reimbursements could not be loaded.');
+      });
   }, [load]);
 
   const selected = shows?.find((show) => show.showId === selectedId) ?? null;
@@ -163,6 +171,17 @@ export default function ProfitLoss() {
           </form>
         </Card>
       )}
+      <Card title="Paid reimbursements">
+        <p className="muted">Each payment is listed once. Draft, submitted, and approved-but-unpaid reports are not included. These payments are not added to the show category totals or net profit above.</p>
+        {!paid ? <Spinner /> : paid.length === 0 ? <Empty>No reimbursement has been paid.</Empty> : (
+          <>
+            {paid.map((payment) => (
+              <p key={payment.submissionId}>{payment.employeeCode} · {formatRange(payment.weekStart, payment.weekEnd)} · {money(payment.amount)} on {payment.paidOn} · {payment.recordedByCode}</p>
+            ))}
+            <p>Paid reimbursements {money(expenseLinesTotal(paid.map((payment) => payment.amount)))}</p>
+          </>
+        )}
+      </Card>
     </>
   );
 }

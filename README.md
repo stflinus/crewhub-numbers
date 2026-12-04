@@ -139,7 +139,9 @@ Suggested checks:
 2. Open All deals, search a booking, and check show/rep/status filters.
 3. Open P&L. All shows is consolidated and read-only; select one show to enter its costs.
 4. Sign in as a rep, open Expenses, save a line, attach a receipt, leave and reopen the week, then submit. A week with expense lines requires a stored receipt on every line; the separate no-expenses declaration needs none.
-5. Check first approval and then final approval with the appropriate accounts. Use a temporary test submission and coordinate cleanup with Kai.
+5. Check first approval and then final approval with the appropriate accounts.
+
+Automated checks must not file, approve, return, or pay reports on these walkthrough accounts. Use a separate disposable fixture and remove its submission, items, receipts, approval history, and payment afterward, including when the check fails.
 
 Reference figures recorded during development: **287 written deals**, **$2,110,817.05** in written sale prices, and **24 loaded show tabs**. These are reconciliation references, not collected revenue. Statuses, notes, and expenses are shared persistent development data; test edits can affect the next person's walkthrough.
 
