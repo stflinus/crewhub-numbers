@@ -7,10 +7,10 @@ select test.act_as('r1@x.com');
 set role authenticated;
 select test.check('rep: can submit ticket', test.affected($$
   insert into public.tickets (person_id, category, priority, subject, description)
-  values ((select id from public.people where email = 'r2@x.com'), 'IT / Computer', 'urgent', 'Cannot log in to email',
+  values (test.pid('r2@x.com'), 'IT / Computer', 'urgent', 'Cannot log in to email',
           'Since this morning my email says the password is wrong.')$$), 1);
 select test.check('rep: ticket is filed under themselves even if another person is given',
-  (select p.email from public.tickets t join public.people p on p.id = t.person_id where t.subject = 'Cannot log in to email'), 'r1@x.com');
+  (select person_id = test.pid('r1@x.com') from public.tickets where subject = 'Cannot log in to email'), true);
 select test.check('rep: first ticket number is 1001', (select number from public.tickets where subject = 'Cannot log in to email'), 1001);
 select test.check('rep: new ticket is open', (select status::text from public.tickets where subject = 'Cannot log in to email'), 'open');
 select test.check('rep: cannot change status',
@@ -50,8 +50,8 @@ select test.check('admin: public reply', test.affected($$
   select id, 'I reset your password, check your texts.' from public.tickets where number = 1001$$), 1);
 select test.check('admin: change status', test.affected($$update public.tickets set status = 'in_progress' where number = 1001$$), 1);
 select test.check('admin: cannot change ticket owner',
-  (select test.affected($$update public.tickets set person_id = (select id from public.people where email = 'tm@x.com') where number = 1001$$)) = 1
-  and (select p.email from public.tickets t join public.people p on p.id = t.person_id where t.number = 1001) = 'r1@x.com', true);
+  (select test.affected($$update public.tickets set person_id = test.pid('tm@x.com') where number = 1001$$)) = 1
+  and (select person_id = test.pid('r1@x.com') from public.tickets where number = 1001), true);
 select test.check('admin: status history written', (select count(*)::int from public.ticket_messages where body = 'Status changed from Open to In Progress' and is_system), 1);
 select test.check('admin: activity logs number + category only',
   (select count(*)::int from public.activity_log where module = 'Help Desk' and description = '#1002 · Complaint'), 1);
@@ -92,7 +92,7 @@ set role authenticated;
 select test.check('other person: cannot see push tokens', (select count(*)::int from public.push_tokens), 0);
 select test.denied('other person: cannot add token for someone else', $$
   insert into public.push_tokens (person_id, token, platform)
-  values ((select id from public.people where email = 'r1@x.com'), 'ExponentPushToken[evil]', 'android')$$);
+  values (test.pid('r1@x.com'), 'ExponentPushToken[evil]', 'android')$$);
 reset role;
 
 select n, case when ok then 'PASS' else 'FAIL' end as result, name, detail from test.results order by n;

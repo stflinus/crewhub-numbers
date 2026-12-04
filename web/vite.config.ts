@@ -8,6 +8,6 @@ export default defineConfig({
   build: {
     sourcemap: false,
     chunkSizeWarningLimit: 700,
-    rollupOptions: { output: { manualChunks: { vendor: ['react', 'react-dom', 'react-router-dom', '@supabase/supabase-js', 'date-fns'] } } },
+    rollupOptions: { output: { manualChunks: { vendor: ['react', 'react-dom', 'react-router', '@supabase/supabase-js', 'date-fns'] } } },
   },
 });

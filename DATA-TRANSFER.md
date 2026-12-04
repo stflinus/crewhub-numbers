@@ -29,7 +29,7 @@ Do this **after** CrewHub is fully set up and tested (SETUP.md), on a planned sw
 ## Switch-over day
 
 1. Pick a cut-off time and tell people not to make changes in TeamSync after it.
-2. Copy the data out of TeamSync into the CSV templates in `supabase/import/`.
+2. Copy the data out of TeamSync. The CSV staging templates are not in this project.
 3. Import (below). Create teams first, then people, then trips, events and time off.
 4. Bulk-upload pay documents on the **Pay** page (*Upload paystubs* — select all PDFs at once,
    check the person each file was matched to, upload).
@@ -38,6 +38,8 @@ Do this **after** CrewHub is fully set up and tested (SETUP.md), on a planned sw
 7. Announce the new address. Keep TeamSync read-only for a couple of weeks, then retire it.
 
 ## CSV import
+
+The staging scripts named below are not in this project. `supabase/import/` is absent, so these steps cannot be run from this tree. This document does not migrate hosted Numbers rows. Numbers links stay in `supabase/mapping/link-existing-records.sql`, and that file does not copy deal history.
 
 1. **Teams first:** create each team in the app (**Teams → Create team**). Team names in the
    CSVs must match exactly.

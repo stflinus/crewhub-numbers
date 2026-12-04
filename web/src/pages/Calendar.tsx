@@ -1,6 +1,6 @@
 import { addMonths, endOfMonth, endOfWeek, format, startOfMonth, startOfWeek, subMonths } from 'date-fns';
 import { FormEvent, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Card, ConfirmButton, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { isTravel, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';

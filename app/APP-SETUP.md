@@ -1,8 +1,10 @@
 # CrewHub phone app (iPhone + Android) — Setup Guide
 
 The app is built with **Expo** (React Native). It uses the **same Supabase project** as the CrewHub
-website, so people sign in with the same email and password and see the same data. Do the website's
-SETUP.md first, plus step 0 below.
+website, so people sign in once and see both scheduling and Numbers. Do the website's SETUP.md first,
+including the shared foundation and Numbers migrations, plus step 0 below. Do not add a second
+Supabase URL. An empty database is not a Numbers data migration: existing employee codes and salesman
+tokens have to be linked explicitly.
 
 You'll need: Node.js 20+, this `app` folder, a free Expo account (https://expo.dev, use a company email),
 an **Apple Developer account** ($99/year) for iPhone and a **Google Play developer account** ($25 once) for Android.

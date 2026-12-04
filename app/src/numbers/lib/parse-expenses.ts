@@ -1,0 +1,270 @@
+export const EXPENSE_RULES =
+  'Expenses are due on the Friday that closes the reporting week, America/Chicago. The time of day on that Friday is not set, so Friday itself is not overdue. The first owed Friday is December 4, 2026. A reminder begins five days after that Friday when the week is still open. Access locks twelve days after that Friday. Submitting the expenses, or declaring no expenses, unlocks immediately. Unlocking does not approve a reimbursement; personal reimbursement still needs first approval and then final approval. Every expense line needs a stored receipt. A no-expenses declaration cannot include a receipt.';
+
+export const EXPENSE_UNRESOLVED_RULES =
+  'These rules are not documented, so they are not applied: the exact time of day on Friday when the week becomes due, whether a submitted expense or a “no expenses” declaration can be changed or deleted, receipt size and type limits, and whether support’s provisional first-approval grant replaces the written rule that support does not approve reimbursements.';
+
+export type ExpenseDeclaration = 'lines' | 'none';
+export type ExpenseStatus = 'draft' | 'submitted' | 'first_approved' | 'final_approved';
+export type ExpensePayer = 'company' | 'personal';
+export type ExpenseEventAction = 'submitted' | 'first_approved' | 'final_approved';
+
+export interface ExpenseReceipt {
+  receiptId: string;
+  fileName: string;
+  storagePath: string | null;
+}
+
+export interface ExpenseLine {
+  lineId: string;
+  payer: ExpensePayer;
+  amount: string;
+  details: string;
+  spentOn: string;
+  item: string;
+  showId: string | null;
+  showName: string | null;
+  projectName: string | null;
+  receipts: ExpenseReceipt[];
+}
+
+export interface ExpenseEvent {
+  eventId: string;
+  action: ExpenseEventAction;
+  createdAt: string;
+  actorCode: string;
+}
+
+export interface ExpenseSubmission {
+  submissionId: string;
+  weekStart: string;
+  weekEnd: string;
+  declaration: ExpenseDeclaration;
+  status: ExpenseStatus;
+  submittedAt: string | null;
+  employeeId: string;
+  employeeCode: string;
+  contractorName: string;
+  reportDate: string | null;
+  location: string | null;
+  signature: string | null;
+  signedOn: string | null;
+  lines: ExpenseLine[];
+  events: ExpenseEvent[];
+}
+
+export interface ExpenseShow {
+  showId: string;
+  showName: string;
+}
+
+export interface ExpenseComplianceWeek {
+  weekStart: string;
+  weekEnd: string;
+  daysOverdue: number;
+}
+
+export interface ExpenseCompliance {
+  locked: boolean;
+  reminders: ExpenseComplianceWeek[];
+  locks: ExpenseComplianceWeek[];
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const AMOUNT = /^\d+\.\d{2}$/;
+
+export function expenseStatusText(status: ExpenseStatus, declaration: ExpenseDeclaration): string {
+  if (status === 'draft') return 'Draft. Not submitted.';
+  if (status === 'submitted') return 'Submitted. This is not an approved reimbursement.';
+  if (status === 'first_approved') {
+    return declaration === 'none'
+      ? 'First approval recorded for a week with no expenses. This is not final approval and is not a reimbursement.'
+      : 'First approval recorded. This is not final approval and is not an approved reimbursement.';
+  }
+  return declaration === 'none'
+    ? 'Final approval recorded for a week with no expenses. There is no reimbursement.'
+    : 'Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.';
+}
+
+export function expenseSubmissionStatusText(submission: Pick<ExpenseSubmission, 'status' | 'declaration' | 'lines'>): string {
+  if (submission.status !== 'final_approved' || submission.declaration !== 'lines') {
+    return expenseStatusText(submission.status, submission.declaration);
+  }
+  const personal = submission.lines.some((line) => line.payer === 'personal');
+  const company = submission.lines.some((line) => line.payer === 'company');
+  if (personal && company) {
+    return 'Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.';
+  }
+  if (company) return 'Final approval recorded. Company-paid lines stay company-paid and are not a reimbursement.';
+  return 'Final approval recorded. Personal lines are the approved reimbursement.';
+}
+
+export function expenseReceiptAttached(receipts: readonly { receiptId: string }[]): boolean {
+  return receipts.length > 0;
+}
+
+export function expenseAmountCents(amount: string): number | null {
+  if (!AMOUNT.test(amount)) return null;
+  const cents = Number(amount.replace('.', ''));
+  return cents > 0 ? cents : null;
+}
+
+export function normalizeExpenseAmount(value: string): string | null {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const amount = `${match[1]}.${(match[2] ?? '').padEnd(2, '0')}`;
+  return expenseAmountCents(amount) === null ? null : amount;
+}
+
+function centsText(cents: number): string {
+  return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+}
+
+export function expenseLinesTotal(amounts: readonly string[]): string {
+  return centsText(amounts.reduce((sum, amount) => sum + (expenseAmountCents(amount) ?? 0), 0));
+}
+
+export function expensePayerTotal(lines: readonly Pick<ExpenseLine, 'payer' | 'amount'>[], payer: ExpensePayer): string {
+  return expenseLinesTotal(lines.filter((line) => line.payer === payer).map((line) => line.amount));
+}
+
+export function expenseEventLabel(action: ExpenseEventAction): string {
+  if (action === 'submitted') return 'Submitted';
+  if (action === 'first_approved') return 'First approval';
+  return 'Final approval';
+}
+
+function objectValue(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label} is not a record`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function textValue(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim() === '') throw new Error(`${label} is missing`);
+  return value;
+}
+
+function optionalText(value: unknown, label: string): string | null {
+  if (value === null) return null;
+  return textValue(value, label);
+}
+
+function optionalDate(value: unknown, label: string): string | null {
+  if (value === null) return null;
+  const text = textValue(value, label);
+  if (!DATE.test(text)) throw new Error(`${label} is not a calendar date`);
+  return text;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
+  const text = textValue(value, label);
+  if (!(allowed as readonly string[]).includes(text)) throw new Error(`${label} is not valid`);
+  return text as T;
+}
+
+function receipt(value: unknown): ExpenseReceipt {
+  const row = objectValue(value, 'receipt');
+  return {
+    receiptId: textValue(row.receiptId, 'receipt id'),
+    fileName: textValue(row.fileName, 'receipt file name'),
+    storagePath: optionalText(row.storagePath, 'receipt path'),
+  };
+}
+
+function line(value: unknown): ExpenseLine {
+  const row = objectValue(value, 'expense line');
+  const amount = textValue(row.amount, 'expense amount');
+  if (!AMOUNT.test(amount) || Number(amount) <= 0) throw new Error('expense amount is not valid');
+  if (!Array.isArray(row.receipts)) throw new Error('expense receipts are missing');
+  const spentOn = optionalDate(row.spentOn, 'expense date');
+  if (spentOn === null) throw new Error('expense date is missing');
+  return {
+    lineId: textValue(row.lineId, 'expense line id'),
+    payer: oneOf(row.payer, ['company', 'personal'] as const, 'expense payer'),
+    amount,
+    details: textValue(row.details, 'expense details'),
+    spentOn,
+    item: textValue(row.item, 'expense item'),
+    showId: optionalText(row.showId, 'expense show'),
+    showName: optionalText(row.showName, 'expense show name'),
+    projectName: optionalText(row.projectName, 'expense project'),
+    receipts: row.receipts.map(receipt),
+  };
+}
+
+function event(value: unknown): ExpenseEvent {
+  const row = objectValue(value, 'expense history');
+  return {
+    eventId: textValue(row.eventId, 'expense history id'),
+    action: oneOf(row.action, ['submitted', 'first_approved', 'final_approved'] as const, 'expense history action'),
+    createdAt: textValue(row.createdAt, 'expense history time'),
+    actorCode: textValue(row.actorCode, 'expense history actor'),
+  };
+}
+
+export function interpretExpenseSubmission(value: unknown): ExpenseSubmission {
+  const row = objectValue(value, 'expense submission');
+  const weekStart = textValue(row.weekStart, 'expense week');
+  const weekEnd = textValue(row.weekEnd, 'expense week end');
+  if (!DATE.test(weekStart) || !DATE.test(weekEnd)) throw new Error('expense week is not a calendar date');
+  if (!Array.isArray(row.lines) || !Array.isArray(row.events)) throw new Error('expense submission is incomplete');
+  return {
+    submissionId: textValue(row.submissionId, 'expense submission id'),
+    weekStart,
+    weekEnd,
+    declaration: oneOf(row.declaration, ['lines', 'none'] as const, 'expense declaration'),
+    status: oneOf(row.status, ['draft', 'submitted', 'first_approved', 'final_approved'] as const, 'expense status'),
+    submittedAt: optionalText(row.submittedAt, 'expense submitted time'),
+    employeeId: textValue(row.employeeId, 'expense employee'),
+    employeeCode: textValue(row.employeeCode, 'expense employee code'),
+    contractorName: textValue(row.contractorName, 'contractor name'),
+    reportDate: optionalDate(row.reportDate, 'report date'),
+    location: optionalText(row.location, 'location'),
+    signature: optionalText(row.signature, 'contractor signature'),
+    signedOn: optionalDate(row.signedOn, 'signature date'),
+    lines: row.lines.map(line),
+    events: row.events.map(event),
+  };
+}
+
+export function interpretExpenseList(value: unknown): ExpenseSubmission[] {
+  const rows = Array.isArray(value) ? value : [];
+  if (!Array.isArray(value)) throw new Error('expense list is not a list');
+  return rows.map(interpretExpenseSubmission);
+}
+
+function complianceWeek(value: unknown): ExpenseComplianceWeek {
+  const row = objectValue(value, 'expense week standing');
+  const weekStart = textValue(row.weekStart, 'expense week');
+  const weekEnd = textValue(row.weekEnd, 'expense week end');
+  if (!DATE.test(weekStart) || !DATE.test(weekEnd)) throw new Error('expense week is not a calendar date');
+  if (typeof row.daysOverdue !== 'number' || !Number.isInteger(row.daysOverdue) || row.daysOverdue < 0) {
+    throw new Error('days overdue is not valid');
+  }
+  return { weekStart, weekEnd, daysOverdue: row.daysOverdue };
+}
+
+export function interpretExpenseCompliance(value: unknown): ExpenseCompliance {
+  const row = objectValue(value, 'expense compliance');
+  if (typeof row.locked !== 'boolean' || !Array.isArray(row.reminders) || !Array.isArray(row.locks)) {
+    throw new Error('expense compliance is incomplete');
+  }
+  return {
+    locked: row.locked,
+    reminders: row.reminders.map(complianceWeek),
+    locks: row.locks.map(complianceWeek),
+  };
+}
+
+export function interpretExpenseShows(value: unknown): ExpenseShow[] {
+  if (!Array.isArray(value)) throw new Error('expense shows are not a list');
+  return value.map((item) => {
+    const row = objectValue(item, 'expense show');
+    return {
+      showId: textValue(row.showId, 'expense show id'),
+      showName: textValue(row.showName, 'expense show name'),
+    };
+  });
+}

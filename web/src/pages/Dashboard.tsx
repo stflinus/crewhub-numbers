@@ -1,9 +1,9 @@
 import { addDays } from 'date-fns';
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { Badge, Card, Empty, Spinner, TeamDot } from '../components/ui';
 import { DASHBOARD_TRAVEL_DAYS } from '../config';
-import { isTravel, useAuth } from '../lib/auth';
+import { isAdmin, isTravel, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { formatDate, formatRange, iso, todayIso } from '../lib/dates';
 import { staffingFor, tripConflicts } from '../lib/staffing';
@@ -44,7 +44,7 @@ export default function Dashboard() {
         <div className={`stat ${short.length ? 'warn' : ''}`}><strong>{short.length}</strong> short-staffed</div>
         <div className={`stat ${needsAttention.length ? 'warn' : ''}`}><strong>{needsAttention.length}</strong> trips need attention</div>
         <div className={`stat ${conflicts.length ? 'warn' : ''}`}><strong>{conflicts.length}</strong> time-off conflicts</div>
-        {me?.role === 'admin' && <div className={`stat ${pending.length ? 'warn' : ''}`}><strong>{pending.length}</strong> requests to review</div>}
+        {isAdmin(me) && <div className={`stat ${pending.length ? 'warn' : ''}`}><strong>{pending.length}</strong> requests to review</div>}
       </div>
 
       <div className="grid-2">
@@ -66,7 +66,7 @@ export default function Dashboard() {
                   <Badge tone={s.staffed ? 'green' : 'red'}>{s.staffed ? 'Staffed' : `Short ${s.target - s.available}`}</Badge>
                 </div>
               ))}
-              {unassigned.length > 0 && me?.role === 'admin' && (
+              {unassigned.length > 0 && isAdmin(me) && (
                 <div className="team-card dashed">
                   <strong>No team assigned</strong>
                   <div className="small">{unassigned.map((p) => `${p.full_name} (${ROLE_LABEL[p.role]})`).join(', ')}</div>
@@ -87,7 +87,7 @@ export default function Dashboard() {
                     {' '}during the <Link to={`/travel/${c.trip.id}`}>{tripPlace(c.trip)}</Link> trip ({formatRange(c.trip.start_date, c.trip.end_date)}).
                   </li>
                 ))}
-                {me?.role === 'admin' && pending.map((t) => (
+                {isAdmin(me) && pending.map((t) => (
                   <li key={t.id} className="alert info">
                     <strong>{personName(t.person_id)}</strong> requested time off {formatRange(t.start_date, t.end_date)}.{' '}
                     <Link to="/time-off">Review</Link>

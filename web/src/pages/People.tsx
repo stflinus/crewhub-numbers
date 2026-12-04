@@ -4,7 +4,7 @@ import { useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { reportError, toast } from '../lib/errors';
 import { supabase } from '../lib/supabase';
-import { ACCOUNT_LABEL, AccountStatus, Person, Role, ROLE_LABEL, ROLES, StaffStatus } from '../lib/types';
+import { ACCOUNT_LABEL, AccountStatus, OPERATIONS_ROLES, Person, Role, ROLE_LABEL, StaffStatus } from '../lib/types';
 
 /** Calls the admin-only server function that sends invites and locks/unlocks/removes logins. */
 export async function manageAccount(action: 'invite' | 'disable' | 'enable' | 'delete', personId: string) {
@@ -50,7 +50,7 @@ export default function People() {
           <input type="search" placeholder="Search name or email" value={q} onChange={(e) => setQ(e.target.value)} />
           <select value={role} onChange={(e) => setRole(e.target.value as Role | '')} aria-label="Role">
             <option value="">All roles</option>
-            {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+            {OPERATIONS_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
           </select>
           <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Team">
             <option value="">All teams</option><option value="none">No team</option>
@@ -157,7 +157,10 @@ function PersonModal({ person, onClose }: { person?: Person; onClose: () => void
         <Field label="Phone"><input type="tel" value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
         <Field label="Role">
           <select value={f.role} onChange={(e) => set('role', e.target.value as Role)} disabled={isSelf}>
-            {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+            {!(OPERATIONS_ROLES as readonly Role[]).includes(f.role) && (
+              <option value={f.role}>{ROLE_LABEL[f.role]}</option>
+            )}
+            {OPERATIONS_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
           </select>
         </Field>
         <Field label="Team">

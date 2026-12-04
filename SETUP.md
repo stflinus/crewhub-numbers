@@ -1,3 +1,5 @@
+> **Existing development demo:** start with [README.md](README.md#quick-start), using the already configured **crewhub-dev** backend. This older guide covers initial provisioning and deployment, not the current npm walkthrough. Its Node recommendation and enumerated migration steps predate this branch. A fresh combined backend requires the complete active root `supabase/migrations/` chain in filename order, through `20261203090000_expense_due_dates.sql`, plus separate function/credential/data setup. Do not rerun provisioning against an existing shared project just to launch the app.
+
 # CrewHub — Setup Guide
 
 Follow these steps in order. Expect about 1–2 hours the first time. Everything is set up
@@ -30,6 +32,10 @@ such as `crew.yourcompany.com`.
 3. New query again: paste `supabase/migrations/20261124000002_storage.sql` and **Run**.
 4. New query again: paste `supabase/migrations/20261124000003_grants.sql` and **Run**.
 5. New query again: paste `supabase/migrations/20261125000001_help_desk.sql` and **Run** (Help Desk + phone app).
+6. Then, in filename order, run `supabase/migrations/20261202140000_extend_app_role.sql`,
+   `20261202140100_shared_foundation.sql`, and `20261202160000_numbers_on_shared_schema.sql`.
+   The phone app expects these. It does not fall back to a second database when they are missing.
+   Do not apply the historical files under `app/src/numbers/supabase/migrations/` to this project.
 
 This creates every table, the access rules (who can see what), the activity log, notifications,
 and the two private file storage areas (pay documents and trip documents).
@@ -112,7 +118,7 @@ npx supabase secrets set APP_URL=https://crew.yourcompany.com
 npx supabase functions deploy manage-account
 ```
 
-Without this, **Add person → send setup email**, **Disable account** and **Delete person** won't work.
+`APP_URL` is required. Without it the function refuses the request and does not allow every website to call it. Without this deploy, **Add person → send setup email**, **Disable account** and **Delete person** will not work.
 
 ## 7. Reminders and push notifications (phones / desktops)
 
@@ -126,6 +132,7 @@ Without this, **Add person → send setup email**, **Disable account** and **Del
    npx supabase secrets set CRON_SECRET=make-up-a-long-random-string
    npx supabase functions deploy scheduled --no-verify-jwt
    ```
+   The scheduler has no user token, so JWT verification stays off. `CRON_SECRET` is required. A missing or wrong `x-cron-secret` is refused.
 3. Add the **public** key to `web/.env` as `VITE_VAPID_PUBLIC_KEY=...`, build again (step 4)
    and re-upload `dist` (step 5).
 4. Schedule it: **Database → Extensions** → enable **pg_cron** and **pg_net**. Then in the

@@ -4,6 +4,8 @@
 //     and Expo push to the iPhone/Android app (no extra keys needed).
 //  3. Clears resolved errors older than 14 days.
 // Deploy: supabase functions deploy scheduled --no-verify-jwt
+// JWT verification stays off because the database scheduler cannot present a user token.
+// CRON_SECRET is required. A missing or wrong x-cron-secret is refused.
 // Secrets: CRON_SECRET, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT (mailto:you@company.com)
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';

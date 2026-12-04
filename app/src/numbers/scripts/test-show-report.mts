@@ -1,0 +1,1115 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+import {
+  averageWrittenSale,
+  buildCallCenterReport,
+  buildShowReport,
+  callCenterShare,
+  callCenterShowRate,
+  callCenterTeamName,
+  isConfirmedAppointment,
+  formatCents,
+  formatRationalCents,
+  formatPercent,
+  isRepName,
+  repDisplayName,
+  repNameKey,
+  readSalesmanTokens,
+  salePriceCents,
+  selectionTitle,
+  showInYearToDate,
+  teamLeadName,
+  type ConfirmedRoadTeam,
+} from '../lib/show-report.ts';
+import { readReportSnapshot, reportRecords } from '../lib/report-snapshot.ts';
+import { interpretManifestPreview } from '../supabase/functions/_shared/interpret-manifest-preview.ts';
+import { MANIFEST_SHEET_ID, MANIFEST_SPREADSHEET_ID, MANIFEST_TAB } from '../supabase/functions/_shared/manifest-source.ts';
+import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet.ts';
+
+function record(input: {
+  sourceRow: number;
+  bookingId: string;
+  showCode: string;
+  salesman: string;
+  salePrice: string;
+  team?: string;
+}): ManifestRecord {
+  return {
+    kind: 'record',
+    sourceRow: input.sourceRow,
+    sectionLabel: null,
+    bookingId: input.bookingId,
+    firstName: 'Hidden',
+    lastName: 'Guest',
+    email: 'hidden@example.com',
+    columnE: '',
+    cell: '555',
+    location: '',
+    time: '',
+    resortName: '',
+    callerName: '',
+    team: input.team ?? 'Phone West',
+    bookingDate: '',
+    confCxl: '',
+    showCode: input.showCode,
+    salesman: input.salesman,
+    salePrice: input.salePrice,
+    popNqReason: '',
+    notes: '',
+  };
+}
+
+assert.equal(salePriceCents('$1,200.00'), 120000);
+assert.equal(salePriceCents('4500'), 450000);
+assert.equal(salePriceCents('$0'), null);
+assert.equal(salePriceCents(''), null);
+assert.equal(salePriceCents('call'), null);
+assert.deepEqual(readSalesmanTokens(' Shane / Roger '), { tokens: ['Shane', 'Roger'], problem: null });
+assert.equal(readSalesmanTokens('Shane/Shane').problem, 'duplicate');
+assert.equal(readSalesmanTokens('Shane / ').problem, 'empty');
+assert.equal(readSalesmanTokens('A/B/C/D/E').problem, 'more-than-four');
+
+const records = [
+  record({ sourceRow: 2, bookingId: 'S-1', showCode: 'YES', salesman: 'Shane', salePrice: '$1,000.00' }),
+  record({ sourceRow: 3, bookingId: 'S-2', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '$1,200' }),
+  record({ sourceRow: 4, bookingId: 'S-3', showCode: 'POP', salesman: 'Taylor', salePrice: '300' }),
+  record({ sourceRow: 5, bookingId: 'S-4', showCode: 'NQ', salesman: 'Riley', salePrice: '' }),
+  record({ sourceRow: 6, bookingId: 'S-5', showCode: 'YES', salesman: 'Shane / Shane', salePrice: '$500' }),
+  record({ sourceRow: 7, bookingId: 'S-6', showCode: 'NQ', salesman: '', salePrice: '$400' }),
+  record({ sourceRow: 8, bookingId: 'S-7', showCode: 'later', salesman: 'Roger', salePrice: '$999' }),
+];
+const mappings: ConfirmedRoadTeam[] = [
+  { sourceName: 'Taylor', teamId: '11111111-1111-4111-8111-111111111111', teamName: 'North Road' },
+  { sourceName: 'Roger', teamId: '22222222-2222-4222-8222-222222222222', teamName: 'South Road' },
+];
+
+const report = buildShowReport({
+  records,
+  mappings,
+  rep: null,
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [2],
+  coverage: {
+    gridRows: 40,
+    gridColumns: 26,
+    requestedRows: 40,
+    requestedColumns: 26,
+    requestedRange: 'A1:Z40',
+    complete: true,
+  },
+});
+
+assert.equal(report.reconciliation.tours, 6);
+assert.equal(report.reconciliation.yesTours, 3);
+assert.equal(report.reconciliation.popTours, 1);
+assert.equal(report.reconciliation.nqTours, 2);
+assert.equal(report.reconciliation.deals, 5);
+assert.equal(report.reconciliation.salesCents, 340000);
+assert.equal(report.reconciliation.unallocatedSalesCents, 90000);
+assert.equal(report.reconciliation.allocatedSalesCents + report.reconciliation.unallocatedSalesCents, 340000);
+assert.equal(formatCents(report.reconciliation.salesCents), '$3,400.00');
+assert.deepEqual(report.repNames, ['Riley', 'Roger', 'Shane', 'Taylor']);
+assert.deepEqual(
+  report.teams.map((team) => team.teamName),
+  ['North Road', 'South Road'],
+);
+assert.equal(JSON.stringify(report).includes('Phone West'), false);
+assert.equal(JSON.stringify(report).includes('hidden@example.com'), false);
+assert.equal(formatPercent(report.selected.deals, report.selected.tours), '83.33%');
+assert.equal(formatPercent(report.selected.yesDeals, report.selected.yesTours), '100.00%');
+assert.equal(formatPercent(report.selected.popDeals, report.selected.popTours), '100.00%');
+assert.equal(formatPercent(report.selected.nqDeals, report.selected.nqTours), '50.00%');
+assert.equal(formatPercent(report.selected.popTours, report.selected.tours), '16.67%');
+assert.equal(formatPercent(report.selected.nqTours, report.selected.tours), '33.33%');
+assert.equal(averageWrittenSale(report.selected)?.n, 68000);
+assert.equal(report.selected.yesTours.n + report.selected.popTours.n + report.selected.nqTours.n, report.selected.tours.n);
+
+const shane = buildShowReport({
+  records,
+  mappings,
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: report ? {
+    gridRows: 40,
+    gridColumns: 18,
+    requestedRows: 40,
+    requestedColumns: 18,
+    requestedRange: 'A1:R40',
+    complete: true,
+  } : null,
+});
+assert.deepEqual(shane.selected.tours, { n: 3, d: 2 });
+assert.deepEqual(shane.selected.deals, { n: 3, d: 2 });
+assert.equal(shane.selected.sales.n / shane.selected.sales.d, 160000);
+assert.equal(formatPercent(shane.selected.deals, shane.selected.tours), '100.00%');
+assert.equal(formatPercent(shane.selected.yesDeals, shane.selected.yesTours), '100.00%');
+assert.equal(formatPercent(shane.selected.popDeals, shane.selected.popTours), '—');
+assert.deepEqual(averageWrittenSale(shane.selected), { n: 320000, d: 3 });
+assert.equal(formatRationalCents(averageWrittenSale(shane.selected)!), '$1,066.67');
+const roger = report.reps.find((rep) => rep.name === 'Roger');
+assert.equal(formatRationalCents(averageWrittenSale(roger!)!), '$1,200.00');
+assert.equal(roger?.sales.n, 60000);
+assert.deepEqual(roger?.tours, { n: 1, d: 2 });
+assert.deepEqual(roger?.deals, { n: 1, d: 2 });
+assert.equal(shane.reconciliation.salesCents, 340000);
+
+const north = buildShowReport({
+  records,
+  mappings,
+  rep: null,
+  teamId: '11111111-1111-4111-8111-111111111111',
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: {
+    gridRows: 40,
+    gridColumns: 18,
+    requestedRows: 40,
+    requestedColumns: 18,
+    requestedRange: 'A1:R40',
+    complete: true,
+  },
+});
+assert.equal(north.reps.map((rep) => rep.name).join(','), 'Taylor');
+assert.equal(north.selected.sales.n / north.selected.sales.d, 30000);
+assert.equal(north.reconciliation.salesCents, 340000);
+assert.equal(formatPercent(north.selected.popTours, north.selected.tours), '100.00%');
+assert.equal(formatPercent(north.selected.yesDeals, north.selected.yesTours), '—');
+assert.equal(averageWrittenSale(north.selected)?.n, 30000);
+assert.deepEqual(north.reps[0]?.tours, north.selected.tours);
+assert.deepEqual(north.reps[0]?.deals, north.selected.deals);
+
+const combined = buildShowReport({
+  records,
+  mappings,
+  rep: 'Shane',
+  teamId: '11111111-1111-4111-8111-111111111111',
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: {
+    gridRows: 40,
+    gridColumns: 18,
+    requestedRows: 40,
+    requestedColumns: 18,
+    requestedRange: 'A1:R40',
+    complete: true,
+  },
+});
+assert.equal(combined.selected.tours.n, 0);
+assert.equal(combined.reps.length, 0);
+assert.equal(averageWrittenSale(combined.selected), null);
+assert.equal(combined.reconciliation.salesCents, 340000);
+
+const riley = buildShowReport({
+  records,
+  mappings,
+  rep: 'Riley',
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: {
+    gridRows: 40,
+    gridColumns: 18,
+    requestedRows: 40,
+    requestedColumns: 18,
+    requestedRange: 'A1:R40',
+    complete: true,
+  },
+});
+assert.deepEqual(riley.selected.tours, { n: 1, d: 1 });
+assert.equal(riley.selected.deals.n, 0);
+assert.equal(averageWrittenSale(riley.selected), null);
+assert.equal(formatPercent(riley.selected.nqDeals, riley.selected.nqTours), '0.00%');
+
+const incomplete = buildShowReport({
+  records: [record({ sourceRow: 2, bookingId: 'S-1', showCode: 'YES', salesman: 'Shane', salePrice: '100' })],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: null,
+});
+assert.equal(incomplete.reconciliation.salesCents, 10000);
+assert.equal(incomplete.exceptions.some((exception) => exception.reason.includes('tab size')), true);
+
+const reportUi = fs.readFileSync(new URL('../components/show-report.tsx', import.meta.url), 'utf8');
+assert.equal(reportUi.includes('Demo: written deals counted as paid.'), true);
+assert.equal(reportUi.includes('Testing assumption'), false);
+assert.equal(reportUi.includes('Office statuses are not changed'), false);
+assert.equal(reportUi.includes('Selected group'), false);
+assert.equal(reportUi.includes('group={report.selected}'), true);
+assert.equal(reportUi.includes('report.reps.map'), false);
+assert.equal(reportUi.includes('Average written sale'), true);
+assert.equal(selectionTitle('FL 11/18-11/19', null, null), 'FL 11/18-11/19');
+assert.equal(selectionTitle('FL 11/18-11/19', 'Shane', null), 'Shane — FL 11/18-11/19');
+assert.equal(selectionTitle('FL 11/18-11/19', null, 'North Road'), 'North Road — FL 11/18-11/19');
+assert.equal(selectionTitle('FL 11/18-11/19', 'Shane', 'North Road'), 'Shane — North Road — FL 11/18-11/19');
+const reportMath = fs.readFileSync(new URL('../lib/show-report.ts', import.meta.url), 'utf8');
+assert.equal(reportMath.includes('Cancellation percentage'), true);
+assert.equal(reportMath.includes('unexplained mr flag'), true);
+assert.equal(reportUi.includes('callCenterTeam'), false);
+assert.equal(reportUi.includes('client_email'), false);
+const reportScreen = fs.readFileSync(new URL('../app/(app)/reports.tsx', import.meta.url), 'utf8');
+assert.equal(reportScreen.includes('ShowReportPanel'), true);
+assert.equal(reportScreen.includes("hasRole(roles, 'admin')"), true);
+assert.equal(reportScreen.includes('four weeks behind') === false, true);
+
+const leadRows = [
+  record({ sourceRow: 20, bookingId: 'L-1', showCode: 'YES', salesman: 'Shane', salePrice: '6000' }),
+  record({ sourceRow: 21, bookingId: 'L-2', showCode: 'YES', salesman: 'Shane', salePrice: '5884.47' }),
+  record({ sourceRow: 22, bookingId: 'L-3', showCode: 'POP', salesman: 'Shane', salePrice: '$6,000.00' }),
+  record({ sourceRow: 23, bookingId: 'L-4', showCode: 'YES', salesman: 'Shane', salePrice: '' }),
+  record({ sourceRow: 24, bookingId: 'L-5', showCode: 'POP', salesman: 'Shane', salePrice: '' }),
+  record({ sourceRow: 25, bookingId: 'L-6', showCode: 'NQ', salesman: 'Shane', salePrice: '' }),
+  record({ sourceRow: 26, bookingId: 'L-7', showCode: 'YES', salesman: 'Shane', salePrice: '' }),
+  record({ sourceRow: 27, bookingId: 'L-8', showCode: 'NQ', salesman: 'Shane', salePrice: '' }),
+  record({ sourceRow: 28, bookingId: 'L-9', showCode: 'NQ', salesman: '', salePrice: '' }),
+  record({ sourceRow: 29, bookingId: 'L-10', showCode: 'NQ', salesman: '', salePrice: '' }),
+  record({ sourceRow: 30, bookingId: 'L-11', showCode: 'YES', salesman: 'Shane/Roger', salePrice: '1200' }),
+  record({ sourceRow: 31, bookingId: 'L-12', showCode: 'YES', salesman: 'Shane/Shane', salePrice: '500' }),
+];
+const leadCoverage = {
+  gridRows: 40,
+  gridColumns: 18,
+  requestedRows: 40,
+  requestedColumns: 18,
+  requestedRange: 'A1:R40',
+  complete: true,
+};
+const withLead = buildShowReport({
+  records: leadRows,
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: 'Shane',
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.deepEqual(withLead.selected.tours, { n: 21, d: 2 });
+assert.deepEqual(withLead.selected.deals, { n: 7, d: 2 });
+assert.equal(withLead.selected.sales.n / withLead.selected.sales.d, 1788447 + 60000);
+assert.equal(formatPercent({ n: 3, d: 1 }, { n: 10, d: 1 }), '30.00%');
+assert.equal(formatCents(1788447), '$17,884.47');
+
+const showWithLead = buildShowReport({
+  records: leadRows.slice(0, 10),
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: 'Shane',
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+const shaneCredit = showWithLead.reps.find((rep) => rep.name === 'Shane');
+assert.equal(showWithLead.reconciliation.tours, 10);
+assert.equal(showWithLead.reconciliation.deals, 3);
+assert.equal(showWithLead.reconciliation.salesCents, 1788447);
+assert.equal(showWithLead.reconciliation.unallocatedSalesCents, 0);
+assert.deepEqual(shaneCredit?.tours, { n: 10, d: 1 });
+assert.deepEqual(shaneCredit?.deals, { n: 3, d: 1 });
+assert.equal(shaneCredit?.sales.n, 1788447);
+assert.equal(formatPercent(shaneCredit?.deals ?? { n: 0, d: 1 }, shaneCredit?.tours ?? { n: 0, d: 1 }), '30.00%');
+assert.equal(showWithLead.selected.tours.n, 10);
+assert.equal(showWithLead.exceptions.some((exception) => exception.reason.includes('E12')), false);
+
+const splitPreserved = buildShowReport({
+  records: leadRows,
+  mappings: [],
+  rep: 'Roger',
+  teamId: null,
+  teamLeadCell: 'Shane',
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.deepEqual(splitPreserved.selected.tours, { n: 1, d: 2 });
+assert.equal(splitPreserved.selected.sales.n / splitPreserved.selected.sales.d, 60000);
+assert.equal(splitPreserved.reconciliation.tours, 12);
+assert.equal(splitPreserved.reconciliation.salesCents, 1788447 + 120000 + 50000);
+assert.equal(splitPreserved.reconciliation.unallocatedSalesCents, 50000);
+
+const missingLead = buildShowReport({
+  records: leadRows.slice(0, 10),
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.deepEqual(missingLead.selected.tours, { n: 8, d: 1 });
+assert.equal(missingLead.reconciliation.tours, 10);
+assert.equal(missingLead.reconciliation.salesCents, 1788447);
+assert.equal(missingLead.exceptions.some((exception) => exception.reason.includes('E12 is not in this read')), true);
+
+const ambiguousLead = buildShowReport({
+  records: leadRows.slice(0, 10),
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: 'Shane/Roger',
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.deepEqual(ambiguousLead.selected.tours, { n: 8, d: 1 });
+assert.equal(ambiguousLead.exceptions.some((exception) => exception.reason.includes('does not name one lead')), true);
+assert.equal(reportMath.includes('employee_roles'), false);
+assert.equal(reportMath.includes("'Shane'"), false);
+assert.equal(reportUi.includes('not grant an account role'), false);
+assert.equal(reportUi.includes('Details'), true);
+
+assert.deepEqual(teamLeadName(undefined), { name: null, problem: 'missing' });
+assert.deepEqual(teamLeadName(null), { name: null, problem: 'missing' });
+assert.deepEqual(teamLeadName(12), { name: null, problem: 'missing' });
+assert.deepEqual(teamLeadName({ name: 'Shane' }), { name: null, problem: 'missing' });
+
+const olderBody = {
+  spreadsheetId: MANIFEST_SPREADSHEET_ID,
+  tab: MANIFEST_TAB,
+  sheetId: MANIFEST_SHEET_ID,
+  range: 'A1:R40',
+  coverage: null,
+  outsideColumnRows: [],
+  counts: { headerRows: 1, blankRows: 0, sessionRows: 0, headingRows: 0, records: 10 },
+  entries: leadRows.slice(0, 10).map((row) => ({ ...row })),
+};
+const olderPreview = interpretManifestPreview(olderBody);
+assert.equal(olderPreview.status, 'ready');
+if (olderPreview.status !== 'ready') {
+  throw new Error('older preview');
+}
+const olderReport = buildShowReport({
+  records: olderPreview.preview.entries.filter((entry): entry is ManifestRecord => entry.kind === 'record'),
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: olderPreview.preview.teamLeadCell,
+  outsideColumnRows: olderPreview.preview.outsideColumnRows,
+  coverage: olderPreview.preview.coverage,
+});
+assert.equal(olderReport.reconciliation.tours, 10);
+assert.equal(olderReport.reconciliation.deals, 3);
+assert.equal(olderReport.reconciliation.salesCents, 1788447);
+assert.equal(olderReport.reps.find((rep) => rep.name === 'Shane')?.tours.n, 8);
+assert.equal(olderReport.exceptions.some((exception) => exception.reason.includes('not in this read')), true);
+
+const omittedLeadReport = buildShowReport({
+  records: leadRows.slice(0, 10),
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: ({} as { teamLeadCell?: unknown }).teamLeadCell,
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.equal(omittedLeadReport.reconciliation.tours, 10);
+assert.equal(omittedLeadReport.reconciliation.deals, 3);
+assert.equal(omittedLeadReport.reconciliation.salesCents, 1788447);
+assert.equal(omittedLeadReport.exceptions.some((exception) => exception.reason.includes('not in this read')), true);
+
+const newBody = { ...olderBody, teamLeadCell: 'Shane' };
+const newPreview = interpretManifestPreview(newBody);
+assert.equal(newPreview.status, 'ready');
+if (newPreview.status !== 'ready') {
+  throw new Error('new preview');
+}
+const newReport = buildShowReport({
+  records: newPreview.preview.entries.filter((entry): entry is ManifestRecord => entry.kind === 'record'),
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: newPreview.preview.teamLeadCell,
+  outsideColumnRows: newPreview.preview.outsideColumnRows,
+  coverage: newPreview.preview.coverage,
+});
+assert.equal(newReport.reconciliation.tours, olderReport.reconciliation.tours);
+assert.equal(newReport.reconciliation.deals, olderReport.reconciliation.deals);
+assert.equal(newReport.reconciliation.salesCents, olderReport.reconciliation.salesCents);
+assert.deepEqual(newReport.selected.tours, { n: 10, d: 1 });
+assert.deepEqual(newReport.selected.deals, { n: 3, d: 1 });
+assert.equal(formatPercent(newReport.selected.deals, newReport.selected.tours), '30.00%');
+assert.equal(formatCents(1788447), '$17,884.47');
+
+const otherLead = buildShowReport({
+  records: leadRows.slice(0, 10),
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: 'Alex',
+  outsideColumnRows: [],
+  coverage: leadCoverage,
+});
+assert.equal(otherLead.reps.find((rep) => rep.name === 'Alex')?.tours.n, 2);
+assert.equal(otherLead.reps.find((rep) => rep.name === 'Shane')?.tours.n, 8);
+assert.equal(otherLead.reconciliation.tours, 10);
+
+const flId = 388144267;
+const txId = 545821852;
+function pricedShow(input: {
+  sheetId: number;
+  showName: string;
+  showStart: string;
+  showEnd: string;
+  tours: number;
+  deals: number;
+  salesCents: number;
+  salesman: string;
+}): ManifestRecord[] {
+  const rows: ManifestRecord[] = [];
+  const smallDeals = Math.max(input.deals - 1, 0);
+  const remainder = input.salesCents - smallDeals;
+  for (let index = 0; index < input.tours; index += 1) {
+    const dealIndex = index < input.deals;
+    const cents = !dealIndex ? 0 : index === input.deals - 1 ? remainder : 1;
+    rows.push({
+      ...record({
+        sourceRow: 20 + index,
+        bookingId: 'SHARED',
+        showCode: 'YES',
+        salesman: input.salesman,
+        salePrice: cents === 0 ? '' : (cents / 100).toFixed(2),
+      }),
+      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      sheetId: input.sheetId,
+      showName: input.showName,
+      showStart: input.showStart,
+      showEnd: input.showEnd,
+    });
+  }
+  return rows;
+}
+const loadedShows = [
+  ...pricedShow({
+    sheetId: flId,
+    showName: 'FL 11/18-11/19',
+    showStart: '2026-11-18',
+    showEnd: '2026-11-19',
+    tours: 33,
+    deals: 14,
+    salesCents: 10_581_358,
+    salesman: 'Shane',
+  }),
+  ...pricedShow({
+    sheetId: txId,
+    showName: 'TX 11/11-11/12',
+    showStart: '2026-11-11',
+    showEnd: '2026-11-12',
+    tours: 11,
+    deals: 3,
+    salesCents: 3_345_318,
+    salesman: 'Shane',
+  }),
+];
+const loadedCoverage = {
+  gridRows: 40,
+  gridColumns: 18,
+  requestedRows: 40,
+  requestedColumns: 18,
+  requestedRange: 'A1:R40',
+  complete: true,
+};
+const combinedShows = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+assert.equal(combinedShows.reconciliation.tours, 44);
+assert.equal(combinedShows.reconciliation.deals, 17);
+assert.equal(combinedShows.reconciliation.salesCents, 13_926_676);
+assert.equal(formatCents(combinedShows.reconciliation.salesCents), '$139,266.76');
+assert.equal(formatPercent(combinedShows.selected.deals, combinedShows.selected.tours), '38.64%');
+const florida = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: flId,
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+const texas = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: txId,
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+assert.equal(florida.reconciliation.tours, 33);
+assert.equal(florida.reconciliation.deals, 14);
+assert.equal(florida.reconciliation.salesCents, 10_581_358);
+assert.equal(formatCents(florida.reconciliation.salesCents), '$105,813.58');
+assert.equal(texas.reconciliation.tours, 11);
+assert.equal(texas.reconciliation.deals, 3);
+assert.equal(texas.selected.tours.n, 11);
+assert.equal(texas.reconciliation.salesCents, 3_345_318);
+assert.equal(formatCents(texas.reconciliation.salesCents), '$33,453.18');
+const ytdAverage = averageWrittenSale(combinedShows.selected);
+assert.ok(ytdAverage);
+assert.notEqual(ytdAverage.d, 1);
+assert.equal(ytdAverage.n * 17, 13_926_676 * ytdAverage.d);
+assert.equal(formatRationalCents(ytdAverage), '$8,192.16');
+assert.equal(formatRationalCents(averageWrittenSale(florida.selected)!), '$7,558.11');
+assert.equal(formatRationalCents(averageWrittenSale(texas.selected)!), '$11,151.06');
+assert.equal(formatRationalCents(averageWrittenSale(combinedShows.reps.find((rep) => rep.name === 'Shane')!)!), '$8,192.16');
+assert.equal(formatRationalCents(averageWrittenSale(florida.reps.find((rep) => rep.name === 'Shane')!)!), '$7,558.11');
+assert.equal(formatRationalCents(averageWrittenSale(texas.reps.find((rep) => rep.name === 'Shane')!)!), '$11,151.06');
+assert.equal(formatRationalCents({ n: 68000, d: 1 }), '$680.00');
+assert.equal(formatRationalCents({ n: 1, d: 2 }), '$0.01');
+const uneven = buildShowReport({
+  records: [
+    ...pricedShow({
+      sheetId: flId,
+      showName: 'FL 11/18-11/19',
+      showStart: '2026-11-18',
+      showEnd: '2026-11-19',
+      tours: 1,
+      deals: 1,
+      salesCents: 100,
+      salesman: 'Shane',
+    }),
+    ...pricedShow({
+      sheetId: txId,
+      showName: 'TX 11/11-11/12',
+      showStart: '2026-11-11',
+      showEnd: '2026-11-12',
+      tours: 3,
+      deals: 0,
+      salesCents: 0,
+      salesman: 'Roger',
+    }),
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+assert.equal(formatPercent(uneven.selected.deals, uneven.selected.tours), '25.00%');
+assert.equal(uneven.reps.find((rep) => rep.name === 'Shane')?.tours.n, 1);
+assert.equal(uneven.reps.find((rep) => rep.name === 'Roger')?.tours.n, 3);
+const ytdEarly = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2026-11-10',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+const ytdTexas = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2026-11-11',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+const ytdBoth = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+const ytdNextYear = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: 'Riley' },
+  showSelection: 'ytd',
+  asOf: '2027-01-01',
+  outsideColumnRows: [],
+  coverage: loadedCoverage,
+});
+assert.equal(ytdEarly.reconciliation.tours, 0);
+assert.deepEqual(ytdTexas.includedShows, ['TX 11/11-11/12']);
+assert.equal(ytdTexas.reconciliation.tours, 11);
+assert.equal(ytdBoth.reconciliation.tours, 44);
+assert.deepEqual(ytdBoth.includedShows, ['FL 11/18-11/19', 'TX 11/11-11/12']);
+assert.equal(ytdNextYear.reconciliation.tours, 0);
+assert.equal(showInYearToDate('2026-01-01', '2026-11-29'), true);
+assert.equal(showInYearToDate('2026-12-01', '2026-11-29'), false);
+assert.equal(showInYearToDate('2025-12-31', '2026-11-29'), false);
+const missingRead = buildShowReport({
+  records: loadedShows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane', [txId]: null },
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  missingShows: [{ tab: 'TX 11/11-11/12', sheetId: txId, reason: 'The verified show was not in the spreadsheet read.' }],
+  outsideColumnRows: [],
+  coverage: null,
+  coverages: [
+    { showName: 'FL 11/18-11/19', coverage: loadedCoverage },
+    { showName: 'TX 11/11-11/12', coverage: null },
+  ],
+});
+assert.equal(missingRead.exceptions.some((exception) => exception.reason.includes('not in this read')), true);
+assert.equal(missingRead.exceptions.some((exception) => exception.reason.includes('tab size')), true);
+assert.equal(reportUi.includes('YTD — loaded shows'), true);
+assert.equal(reportUi.includes("useState('ytd')"), true);
+assert.equal(reportUi.includes("{ id: 'combined'"), false);
+assert.equal(reportUi.includes('Road reps'), true);
+assert.equal(reportUi.includes('Call-center teams'), true);
+assert.equal(reportUi.includes('Confirmed appointments'), true);
+const roadControls = reportUi.slice(reportUi.indexOf("mode === 'road' ? ("), reportUi.indexOf('label="Call-center team"'));
+assert.equal(roadControls.includes('label="Road team"'), true);
+assert.equal(roadControls.includes('label="Rep"'), true);
+const callCenterCall = reportUi.slice(reportUi.indexOf('buildCallCenterReport({'), reportUi.indexOf('const selectedShow'));
+assert.equal(callCenterCall.includes('teamId'), false);
+assert.equal(callCenterCall.includes('rep'), false);
+
+assert.equal(callCenterTeamName(' North '), 'North');
+assert.equal(callCenterTeamName('North/East'), 'North/East');
+assert.equal(callCenterTeamName('   '), 'Unassigned');
+assert.equal(isConfirmedAppointment(' CONF '), true);
+assert.equal(isConfirmedAppointment('conf'), false);
+assert.equal(isConfirmedAppointment('CXL'), false);
+
+function callRow(input: {
+  sheetId: number;
+  showName: string;
+  showStart: string;
+  team: string;
+  confCxl: string;
+  showCode: string;
+  salesman?: string;
+  salePrice?: string;
+}) {
+  return {
+    ...record({
+      sourceRow: 30,
+      bookingId: 'SHARED',
+      showCode: input.showCode,
+      salesman: input.salesman ?? '',
+      salePrice: input.salePrice ?? '',
+      team: input.team,
+    }),
+    confCxl: input.confCxl,
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    sheetId: input.sheetId,
+    showName: input.showName,
+    showStart: input.showStart,
+    showEnd: input.showStart,
+  };
+}
+const callRows = [
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: ' North ', confCxl: 'CONF', showCode: 'YES' }),
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: 'North', confCxl: 'CONF', showCode: 'POP' }),
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: 'North', confCxl: '', showCode: 'YES' }),
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: 'North/East', confCxl: 'CONF', showCode: 'NQ' }),
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: '', confCxl: 'CONF', showCode: 'YES', salesman: '' }),
+  callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: '   ', confCxl: 'CONF', showCode: 'later' }),
+  callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'later' }),
+  callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'maybe' }),
+  callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'CXL' }),
+];
+const callAll = buildCallCenterReport({ records: callRows, showSelection: 'ytd', asOf: '2026-11-29', team: null });
+assert.deepEqual(callAll.teamNames, ['North', 'North/East', 'Unassigned']);
+assert.equal(callAll.selected.confirmed, 8);
+assert.equal(callAll.selected.yes, 3);
+assert.equal(callAll.selected.pop, 1);
+assert.equal(callAll.selected.nq, 1);
+assert.equal(callAll.selected.shown, 5);
+assert.equal(callCenterShowRate(callAll.selected), '62.50%');
+const callNorth = buildCallCenterReport({ records: callRows, showSelection: 'ytd', asOf: '2026-11-29', team: 'North' });
+assert.equal(callNorth.selected.confirmed, 5);
+assert.equal(callNorth.selected.shown, 3);
+assert.equal(callNorth.selected.yes, 2);
+assert.equal(callNorth.selected.pop, 1);
+assert.equal(callNorth.selected.nq, 0);
+const callUnassigned = buildCallCenterReport({ records: callRows, showSelection: 'ytd', asOf: '2026-11-29', team: 'Unassigned' });
+assert.equal(callUnassigned.selected.confirmed, 2);
+assert.equal(callUnassigned.selected.shown, 1);
+assert.equal(callUnassigned.teamNames.includes('Shane'), false);
+const callFlorida = buildCallCenterReport({ records: callRows, showSelection: flId, asOf: '2026-11-29', team: null });
+assert.equal(callFlorida.selected.confirmed, 5);
+assert.equal(callFlorida.selected.shown, 5);
+const callRate = buildCallCenterReport({
+  records: [
+    callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: 'North', confCxl: 'CONF', showCode: 'YES' }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'later' }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'later' }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'North', confCxl: 'CONF', showCode: 'later' }),
+  ],
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: null,
+});
+assert.equal(callCenterShowRate(callRate.selected), '25.00%');
+const callEmpty = buildCallCenterReport({
+  records: [callRow({ sheetId: flId, showName: 'FL 11/18-11/19', showStart: '2026-11-18', team: 'North', confCxl: 'CXL', showCode: 'YES' })],
+  showSelection: flId,
+  asOf: '2026-11-29',
+  team: null,
+});
+assert.equal(callEmpty.selected.confirmed, 0);
+assert.equal(callEmpty.selected.shown, 1);
+assert.equal(callEmpty.selected.purchases, 0);
+assert.equal(callCenterShowRate(callEmpty.selected), null);
+assert.equal(callCenterShare(callEmpty.selected.yes, callEmpty.selected.shown), '100.00%');
+assert.equal(callCenterShare(callEmpty.selected.purchases, callEmpty.selected.shown), '0.00%');
+assert.equal(callAll.selected.purchases, 0);
+assert.equal(callCenterShare(callAll.selected.yes, callAll.selected.shown), '60.00%');
+
+const purchaseRows = [
+  callRow({
+    sheetId: flId,
+    showName: 'FL 11/18-11/19',
+    showStart: '2026-11-18',
+    team: 'North',
+    confCxl: 'CONF',
+    showCode: 'YES',
+    salesman: 'Shane/Roger',
+    salePrice: '$1,200.00',
+  }),
+  callRow({
+    sheetId: txId,
+    showName: 'TX 11/11-11/12',
+    showStart: '2026-11-11',
+    team: 'South',
+    confCxl: 'CONF',
+    showCode: 'NQ',
+  }),
+  callRow({
+    sheetId: txId,
+    showName: 'TX 11/11-11/12',
+    showStart: '2026-11-11',
+    team: 'South',
+    confCxl: 'CONF',
+    showCode: 'NQ',
+  }),
+  callRow({
+    sheetId: txId,
+    showName: 'TX 11/11-11/12',
+    showStart: '2026-11-11',
+    team: 'South',
+    confCxl: 'CONF',
+    showCode: 'POP',
+    salePrice: '0',
+  }),
+  callRow({
+    sheetId: txId,
+    showName: 'TX 11/11-11/12',
+    showStart: '2026-11-11',
+    team: '',
+    confCxl: 'CONF',
+    showCode: 'later',
+    salesman: '',
+    salePrice: '$400.00',
+  }),
+  callRow({
+    sheetId: flId,
+    showName: 'FL 11/18-11/19',
+    showStart: '2026-11-18',
+    team: '',
+    confCxl: 'CONF',
+    showCode: 'YES',
+    salesman: '',
+    salePrice: '$400',
+  }),
+];
+const purchaseAll = buildCallCenterReport({ records: purchaseRows, showSelection: 'ytd', asOf: '2026-11-29', team: null });
+assert.equal(purchaseAll.selected.shown, 5);
+assert.equal(purchaseAll.selected.yes, 2);
+assert.equal(purchaseAll.selected.pop, 1);
+assert.equal(purchaseAll.selected.nq, 2);
+assert.equal(purchaseAll.selected.purchases, 2);
+assert.equal(purchaseAll.selected.confirmed, 6);
+assert.equal(callCenterShare(purchaseAll.selected.yes, purchaseAll.selected.shown), '40.00%');
+assert.equal(callCenterShare(purchaseAll.selected.pop, purchaseAll.selected.shown), '20.00%');
+assert.equal(callCenterShare(purchaseAll.selected.nq, purchaseAll.selected.shown), '40.00%');
+assert.equal(callCenterShare(purchaseAll.selected.purchases, purchaseAll.selected.shown), '40.00%');
+assert.equal(callCenterShowRate(purchaseAll.selected), '83.33%');
+const purchaseNorth = buildCallCenterReport({ records: purchaseRows, showSelection: flId, asOf: '2026-11-29', team: 'North' });
+assert.equal(purchaseNorth.selected.shown, 1);
+assert.equal(purchaseNorth.selected.purchases, 1);
+assert.equal(callCenterShare(purchaseNorth.selected.yes, purchaseNorth.selected.shown), '100.00%');
+assert.equal(callCenterShare(purchaseNorth.selected.purchases, purchaseNorth.selected.shown), '100.00%');
+const purchaseSouth = buildCallCenterReport({ records: purchaseRows, showSelection: txId, asOf: '2026-11-29', team: 'South' });
+assert.equal(purchaseSouth.selected.shown, 3);
+assert.equal(purchaseSouth.selected.purchases, 0);
+assert.equal(purchaseSouth.selected.pop, 1);
+assert.equal(purchaseSouth.selected.nq, 2);
+assert.equal(callCenterShare(purchaseSouth.selected.nq, purchaseSouth.selected.shown), '66.67%');
+assert.equal(callCenterShare(purchaseSouth.selected.pop, purchaseSouth.selected.shown), '33.33%');
+assert.equal(callCenterShare(purchaseSouth.selected.yes, purchaseSouth.selected.shown), '0.00%');
+assert.equal(callCenterShare(purchaseSouth.selected.purchases, purchaseSouth.selected.shown), '0.00%');
+const purchaseUnassigned = buildCallCenterReport({
+  records: purchaseRows,
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: 'Unassigned',
+});
+assert.equal(purchaseUnassigned.selected.purchases, 1);
+assert.equal(purchaseUnassigned.selected.shown, 1);
+assert.equal(purchaseUnassigned.selected.confirmed, 2);
+assert.equal(purchaseUnassigned.teamNames.includes('Shane'), false);
+const purchaseLead = buildShowReport({
+  records: purchaseRows.filter((row) => row.team.trim() === '' && row.showCode === 'YES'),
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { [flId]: 'Shane' },
+  showSelection: 'combined',
+  outsideColumnRows: [],
+  coverage: null,
+});
+assert.equal(purchaseLead.reps.find((rep) => rep.name === 'Shane')?.deals.n, 1);
+const purchaseNone = buildCallCenterReport({
+  records: [
+    callRow({
+      sheetId: txId,
+      showName: 'TX 11/11-11/12',
+      showStart: '2026-11-11',
+      team: 'South',
+      confCxl: 'CONF',
+      showCode: 'later',
+      salePrice: '$900',
+    }),
+  ],
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: 'South',
+});
+assert.equal(purchaseNone.selected.confirmed, 1);
+assert.equal(purchaseNone.selected.shown, 0);
+assert.equal(purchaseNone.selected.purchases, 0);
+assert.equal(callCenterShowRate(purchaseNone.selected), '0.00%');
+assert.equal(callCenterShare(purchaseNone.selected.yes, purchaseNone.selected.shown), null);
+assert.equal(callCenterShare(purchaseNone.selected.purchases, purchaseNone.selected.shown), null);
+const ytdShares = buildCallCenterReport({
+  records: [
+    callRow({
+      sheetId: flId,
+      showName: 'FL 11/18-11/19',
+      showStart: '2026-11-18',
+      team: 'North',
+      confCxl: 'CONF',
+      showCode: 'YES',
+      salePrice: '$100',
+    }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'South', confCxl: 'CONF', showCode: 'NQ' }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'South', confCxl: 'CONF', showCode: 'NQ' }),
+    callRow({ sheetId: txId, showName: 'TX 11/11-11/12', showStart: '2026-11-11', team: 'South', confCxl: 'CONF', showCode: 'NQ' }),
+  ],
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: null,
+});
+assert.equal(ytdShares.selected.shown, 4);
+assert.equal(ytdShares.selected.purchases, 1);
+assert.equal(callCenterShare(ytdShares.selected.yes, ytdShares.selected.shown), '25.00%');
+assert.equal(callCenterShare(ytdShares.selected.nq, ytdShares.selected.shown), '75.00%');
+assert.equal(callCenterShare(ytdShares.selected.pop, ytdShares.selected.shown), '0.00%');
+assert.equal(callCenterShare(ytdShares.selected.purchases, ytdShares.selected.shown), '25.00%');
+assert.equal(reportUi.includes('YES %'), true);
+assert.equal(reportUi.includes('POP %'), true);
+assert.equal(reportUi.includes('NQ %'), true);
+assert.equal(reportUi.includes('Purchase %'), true);
+assert.equal(reportUi.includes('Unavailable. No shown tours.'), true);
+
+assert.equal(isRepName('Taylor'), true);
+assert.equal(isRepName('Taylor W'), true);
+assert.equal(isRepName('Bo'), true);
+assert.equal(isRepName('says he was lied to'), false);
+assert.equal(repNameKey(' Keaton '), repNameKey('KEATON'));
+assert.equal(repDisplayName(['keaton', 'KEATON', 'Keaton']), 'Keaton');
+assert.equal(repDisplayName(['Taylor W']), 'Taylor W');
+assert.equal(readSalesmanTokens(' Keaton / keaton ').tokens.join('|'), 'Keaton|keaton');
+assert.equal(readSalesmanTokens('Shane / Roger').problem, null);
+assert.equal(readSalesmanTokens('').problem, 'blank');
+
+const nameCoverage = {
+  gridRows: 40,
+  gridColumns: 18,
+  requestedRows: 40,
+  requestedColumns: 18,
+  requestedRange: 'A1:R40',
+  complete: true,
+};
+const cleaned = buildShowReport({
+  records: [
+    record({ sourceRow: 2, bookingId: 'C-1', showCode: 'YES', salesman: 'Keaton', salePrice: '100' }),
+    record({ sourceRow: 3, bookingId: 'C-2', showCode: 'YES', salesman: ' keaton ', salePrice: '200' }),
+    record({ sourceRow: 4, bookingId: 'C-3', showCode: 'POP', salesman: 'KEATON', salePrice: '300' }),
+    record({ sourceRow: 5, bookingId: 'C-4', showCode: 'YES', salesman: 'says he was lied to', salePrice: '400' }),
+    record({ sourceRow: 6, bookingId: 'C-5', showCode: 'YES', salesman: 'Shane / says he was lied to', salePrice: '500' }),
+    record({ sourceRow: 7, bookingId: 'C-6', showCode: 'YES', salesman: 'Taylor', salePrice: '600' }),
+    record({ sourceRow: 8, bookingId: 'C-7', showCode: 'YES', salesman: 'Taylor W', salePrice: '700' }),
+    record({ sourceRow: 9, bookingId: 'C-8', showCode: 'YES', salesman: 'Taylor / Taylor W', salePrice: '800' }),
+    record({ sourceRow: 10, bookingId: 'C-9', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '900' }),
+    record({ sourceRow: 11, bookingId: 'C-10', showCode: 'NQ', salesman: '', salePrice: '1000' }),
+    record({ sourceRow: 12, bookingId: 'C-11', showCode: 'YES', salesman: 'Shane / Shane', salePrice: '1100' }),
+  ],
+  mappings: [{ sourceName: 'KEATON', teamId: '33333333-3333-4333-8333-333333333333', teamName: 'East Road' }],
+  rep: null,
+  teamId: null,
+  teamLeadCell: 'Shane',
+  outsideColumnRows: [],
+  coverage: nameCoverage,
+});
+assert.equal(cleaned.reconciliation.salesCents, 660000);
+assert.equal(cleaned.reconciliation.tours, 11);
+assert.equal(cleaned.reconciliation.deals, 11);
+assert.equal(cleaned.selected.sales.n / cleaned.selected.sales.d, 660000);
+assert.deepEqual(cleaned.repNames, ['Keaton', 'Roger', 'Shane', 'Taylor', 'Taylor W']);
+assert.equal(cleaned.repNames.includes('says he was lied to'), false);
+assert.equal(cleaned.teams.map((team) => team.teamName).join(','), 'East Road');
+const keaton = cleaned.reps.find((rep) => rep.name === 'Keaton');
+assert.equal(keaton?.sales.n, 60000);
+assert.deepEqual(keaton?.tours, { n: 3, d: 1 });
+const taylor = cleaned.reps.find((rep) => rep.name === 'Taylor');
+const taylorW = cleaned.reps.find((rep) => rep.name === 'Taylor W');
+assert.equal(taylor?.sales.n, 100000);
+assert.equal(taylorW?.sales.n, 110000);
+assert.equal(taylor?.name === taylorW?.name, false);
+const shaneClean = cleaned.reps.find((rep) => rep.name === 'Shane');
+assert.equal(shaneClean?.sales.n, 170000);
+assert.equal(cleaned.reconciliation.unallocatedSalesCents, 175000);
+assert.equal(
+  cleaned.reconciliation.allocatedSalesCents + cleaned.reconciliation.unallocatedSalesCents,
+  cleaned.reconciliation.salesCents,
+);
+assert.equal(
+  cleaned.exceptions.filter((exception) => exception.reason.includes('says he was lied to')).length,
+  2,
+);
+assert.equal(
+  cleaned.exceptions.some((exception) => exception.reason.includes('not assigned to a rep')),
+  true,
+);
+const shaneOnly = buildShowReport({
+  records: [
+    record({ sourceRow: 6, bookingId: 'C-5', showCode: 'YES', salesman: 'Shane / says he was lied to', salePrice: '500' }),
+  ],
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: nameCoverage,
+});
+assert.equal(shaneOnly.reconciliation.salesCents, 50000);
+assert.equal(shaneOnly.selected.sales.n / shaneOnly.selected.sales.d, 25000);
+assert.equal(shaneOnly.reps.find((rep) => rep.name === 'Shane')?.sales.n, 25000);
+
+const snapshotCoverage = {
+  gridRows: 20,
+  gridColumns: 18,
+  requestedRows: 20,
+  requestedColumns: 18,
+  requestedRange: 'A1:R20',
+  complete: true,
+};
+const saved = readReportSnapshot({
+  syncedAt: '2026-12-03T04:00:00.000Z',
+  incomplete: false,
+  lastFailure: null,
+  snapshots: [{ spreadsheetId: MANIFEST_SPREADSHEET_ID, syncedAt: '2026-12-03T04:00:00.000Z', incomplete: false, showCount: 1, rowCount: 2 }],
+  shows: [
+    {
+      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      sheetId: MANIFEST_SHEET_ID,
+      tab: MANIFEST_TAB,
+      showStart: '2026-12-04',
+      showEnd: '2026-12-05',
+      range: 'A1:R20',
+      teamLeadCell: 'Shane',
+      coverage: snapshotCoverage,
+      outsideColumnRows: [],
+      counts: { headerRows: 1, blankRows: 0, sessionRows: 0, headingRows: 0, records: 2 },
+      records: [
+        { sourceRow: 4, sectionLabel: null, bookingId: 'UT-1', team: 'Phone West', confCxl: 'CONF', showCode: 'YES', salesman: 'Keaton', salePrice: '100.00' },
+        { sourceRow: 5, sectionLabel: null, bookingId: 'UT-2', team: 'Phone West', confCxl: '', showCode: 'POP', salesman: 'keaton', salePrice: '50.00' },
+      ],
+    },
+  ],
+  missingShows: [],
+});
+assert.equal(saved.status, 'ready');
+if (saved.status === 'ready') {
+  const fromDatabase = buildShowReport({
+    records: reportRecords(saved.snapshot),
+    mappings: [],
+    rep: null,
+    teamId: null,
+    teamLeads: { [`${MANIFEST_SPREADSHEET_ID}:${MANIFEST_SHEET_ID}`]: 'Shane' },
+    showSelection: MANIFEST_SHEET_ID,
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    asOf: '2026-12-03',
+    outsideColumnRows: [],
+    coverage: snapshotCoverage,
+    coverages: [{ showName: MANIFEST_TAB, coverage: snapshotCoverage }],
+  });
+  const fromSheet = buildShowReport({
+    records: [
+      { ...record({ sourceRow: 4, bookingId: 'UT-1', showCode: 'YES', salesman: 'Keaton', salePrice: '100.00' }), spreadsheetId: MANIFEST_SPREADSHEET_ID, sheetId: MANIFEST_SHEET_ID, showName: MANIFEST_TAB, showStart: '2026-12-04', showEnd: '2026-12-05', confCxl: 'CONF' },
+      { ...record({ sourceRow: 5, bookingId: 'UT-2', showCode: 'POP', salesman: 'keaton', salePrice: '50.00' }), spreadsheetId: MANIFEST_SPREADSHEET_ID, sheetId: MANIFEST_SHEET_ID, showName: MANIFEST_TAB, showStart: '2026-12-04', showEnd: '2026-12-05' },
+    ],
+    mappings: [],
+    rep: null,
+    teamId: null,
+    teamLeads: { [`${MANIFEST_SPREADSHEET_ID}:${MANIFEST_SHEET_ID}`]: 'Shane' },
+    showSelection: MANIFEST_SHEET_ID,
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    asOf: '2026-12-03',
+    outsideColumnRows: [],
+    coverage: snapshotCoverage,
+    coverages: [{ showName: MANIFEST_TAB, coverage: snapshotCoverage }],
+  });
+  assert.equal(fromDatabase.reconciliation.deals, fromSheet.reconciliation.deals);
+  assert.equal(fromDatabase.reconciliation.salesCents, fromSheet.reconciliation.salesCents);
+  assert.equal(fromDatabase.reconciliation.salesCents, 15000);
+  assert.deepEqual(fromDatabase.repNames, ['Keaton']);
+  assert.equal(saved.snapshot.shows[0]?.entries[0]?.email, '');
+}
+const separated = buildShowReport({
+  records: [
+    { ...record({ sourceRow: 2, bookingId: 'A-1', showCode: 'YES', salesman: 'Shane', salePrice: '10' }), spreadsheetId: 'sheet-aaaa', sheetId: 11, showName: 'A', showStart: '2026-06-01', showEnd: '2026-06-02' },
+    { ...record({ sourceRow: 2, bookingId: 'B-1', showCode: 'YES', salesman: 'Roger', salePrice: '20' }), spreadsheetId: 'sheet-bbbb', sheetId: 11, showName: 'B', showStart: '2026-06-01', showEnd: '2026-06-02' },
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeads: { 'sheet-aaaa:11': 'Shane', 'sheet-bbbb:11': 'Roger' },
+  showSelection: 11,
+  spreadsheetId: 'sheet-aaaa',
+  outsideColumnRows: [],
+  coverage: snapshotCoverage,
+});
+assert.equal(separated.reconciliation.salesCents, 1000);
+assert.deepEqual(separated.repNames, ['Shane']);
+assert.equal(shaneOnly.repNames.includes('says he was lied to'), false);
+
+console.log('show_report_checks_passed');

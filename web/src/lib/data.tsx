@@ -1,6 +1,8 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { contactsFromLegacy, mergePeople, SCHEDULE_PERSON_COLUMNS, type ContactRow, type SchedulePersonRow } from '../../../shared/profile';
 import { useAuth } from './auth';
 import { reportError } from './errors';
+import { isMissingFoundationRpc } from './permissions';
 import { supabase } from './supabase';
 import { CalEvent, Flight, Person, TempAssignment, Team, TimeOff, Trip, TripMember } from './types';
 
@@ -24,6 +26,20 @@ const Ctx = createContext<Data | null>(null);
 
 const TABLES = ['teams', 'people', 'temp_assignments', 'trips', 'trip_members', 'trip_flights', 'events', 'time_off', 'notifications'];
 
+async function loadPeople(): Promise<{ data: Person[] | null; error: { message: string } | null }> {
+  const schedule = await supabase.from('people').select(SCHEDULE_PERSON_COLUMNS).order('full_name');
+  if (schedule.error) return { data: null, error: schedule.error };
+  const contacts = await supabase.rpc('person_contacts');
+  let rows: ContactRow[] | null = null;
+  if (!contacts.error) {
+    rows = (contacts.data ?? []) as ContactRow[];
+  } else if (isMissingFoundationRpc(contacts.error)) {
+    const legacy = await supabase.from('people').select('id, email, phone, user_id');
+    if (!legacy.error && legacy.data) rows = contactsFromLegacy(legacy.data);
+  }
+  return { data: mergePeople((schedule.data ?? []) as SchedulePersonRow[], rows) as Person[], error: null };
+}
+
 /**
  * Loads the shared data everyone works from (access rules decide what each person
  * actually receives) and refreshes it live when anyone changes something.
@@ -39,7 +55,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const [teams, people, temps, trips, tripMembers, flights, events, timeOff, unread] = await Promise.all([
         supabase.from('teams').select('*').order('name'),
-        supabase.from('people').select('*').order('full_name'),
+        loadPeople(),
         supabase.from('temp_assignments').select('*').order('start_date'),
         supabase.from('trips').select('*').order('start_date'),
         supabase.from('trip_members').select('*'),

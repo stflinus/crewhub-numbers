@@ -3,10 +3,12 @@
 // Needs secret APP_URL (e.g. https://crewhub.yourcompany.com).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
+const appUrl = (Deno.env.get('APP_URL') ?? '').replace(/\/$/, '');
 const cors = {
-  'Access-Control-Allow-Origin': Deno.env.get('APP_URL') ?? '*',
+  ...(appUrl ? { 'Access-Control-Allow-Origin': appUrl } : {}),
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  Vary: 'Origin',
 };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -18,7 +20,7 @@ Deno.serve(async (req) => {
   const url = Deno.env.get('SUPABASE_URL')!;
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  const appUrl = (Deno.env.get('APP_URL') ?? '').replace(/\/$/, '');
+  if (!appUrl) return json({ error: 'APP_URL is not configured.' }, 500);
 
   // 1. Confirm the caller is a signed-in, active administrator.
   const caller = createClient(url, anonKey, { global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } } });

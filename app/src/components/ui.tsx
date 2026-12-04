@@ -132,29 +132,36 @@ export function Choice<T extends string>({ label, value, onChange, options }: {
 }
 
 /** Date picker for "yyyy-MM-dd" values. */
-export function DateField({ label, value, onChange, minimum }: { label: string; value: string; onChange: (v: string) => void; minimum?: string }) {
+export function DateField({ label, value, onChange, minimum, maximum, disabled }: {
+  label: string; value: string; onChange: (v: string) => void; minimum?: string; maximum?: string; disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const current = value ? d(value) : new Date();
   const show = () => {
+    if (disabled) return;
     if (Platform.OS === 'android') {
       DateTimePickerAndroid.open({
-        value: current, mode: 'date', minimumDate: minimum ? d(minimum) : undefined,
+        value: current, mode: 'date',
+        minimumDate: minimum ? d(minimum) : undefined,
+        maximumDate: maximum ? d(maximum) : undefined,
         onChange: (e, date) => { if (e.type === 'set' && date) onChange(iso(date)); },
       });
     } else setOpen((o) => !o);
   };
   if (Platform.OS === 'web') {
-    return <Field label={label} value={value} onChangeText={onChange} placeholder="YYYY-MM-DD" />;
+    return <Field label={label} value={value} onChangeText={onChange} placeholder="YYYY-MM-DD" editable={!disabled} />;
   }
   return (
-    <View style={{ marginBottom: 12 }}>
+    <View style={{ marginBottom: 12, opacity: disabled ? 0.7 : 1 }}>
       <Text style={s.label}>{label}</Text>
-      <Pressable onPress={show} style={[s.input, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+      <Pressable onPress={show} disabled={disabled} style={[s.input, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
         <Text style={{ fontSize: 16, color: value ? C.text : '#98a2b3' }}>{value ? format(current, 'EEE, MMM d, yyyy') : 'Choose a date'}</Text>
         <Ionicons name="calendar-outline" size={18} color={C.muted} />
       </Pressable>
-      {open && Platform.OS === 'ios' && (
-        <DateTimePicker value={current} mode="date" display="inline" minimumDate={minimum ? d(minimum) : undefined}
+      {open && Platform.OS === 'ios' && !disabled && (
+        <DateTimePicker value={current} mode="date" display="inline"
+          minimumDate={minimum ? d(minimum) : undefined}
+          maximumDate={maximum ? d(maximum) : undefined}
           onChange={(_e, date) => { if (date) onChange(iso(date)); }} />
       )}
     </View>

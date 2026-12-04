@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Badge, Card, ConfirmButton, Empty, Field, PageHeader, Spinner } from '../components/ui';
-import { isAdmin, useAuth } from '../lib/auth';
+import { hasRole, isAdmin, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { formatDateTime, formatRange, overlaps, todayIso } from '../lib/dates';
 import { reportError, toast } from '../lib/errors';
@@ -128,7 +128,7 @@ export default function TimeOffPage() {
         </Card>
 
         <div className="stack">
-          {(admin || me!.role === 'team_lead') && (
+          {(admin || hasRole(me, 'team_lead')) && (
             <Card title={`Waiting for a decision (${pending.length})`} sub={admin ? undefined : 'Your team — an administrator approves or denies'}>
               {pending.length === 0 ? <Empty>Nothing waiting.</Empty> : <ul className="doc-list">{pending.map((t) => <Row key={t.id} t={t} />)}</ul>}
             </Card>

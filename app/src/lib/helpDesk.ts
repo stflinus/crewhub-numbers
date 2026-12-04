@@ -20,11 +20,16 @@ export function useTickets() {
     setRows(data as Ticket[]);
   }, []);
   useEffect(() => {
-    void load();
+    let cancelled = false;
+    void supabase.from('tickets').select('*').order('number', { ascending: false }).limit(1000).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) return void reportError('help_desk/load', error, 'Tickets could not be loaded.', '/help-desk');
+      setRows(data as Ticket[]);
+    });
     const ch = supabase.channel(`tickets-list-${Math.random().toString(36).slice(2)}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, () => void load())
       .subscribe();
-    return () => { void supabase.removeChannel(ch); };
+    return () => { cancelled = true; void supabase.removeChannel(ch); };
   }, [load]);
   return { rows, load };
 }

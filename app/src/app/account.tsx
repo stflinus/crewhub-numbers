@@ -6,7 +6,7 @@ import { useData } from '../lib/data';
 import { reportError, toast } from '../lib/errors';
 import { pushIsOn, registerPush, unregisterPush } from '../lib/push';
 import { supabase } from '../lib/supabase';
-import { ROLE_LABEL } from '../lib/types';
+import { formatRoles } from '../lib/types';
 
 export default function Account() {
   const { me, signOut } = useAuth();
@@ -44,7 +44,7 @@ export default function Account() {
       <Card title="Your details" sub="An administrator can change these">
         <Row title="Name" right={<Text style={s.body}>{me.full_name}</Text>} />
         <Row title="Email" right={<Text style={s.body}>{me.email}</Text>} />
-        <Row title="Role" right={<Text style={s.body}>{ROLE_LABEL[me.role]}</Text>} />
+        <Row title="Role" right={<Text style={s.body}>{formatRoles(me)}</Text>} />
         <Row title="Team" right={<Text style={s.body}>{teamOf(me.team_id)?.name ?? '—'}</Text>} last />
       </Card>
 

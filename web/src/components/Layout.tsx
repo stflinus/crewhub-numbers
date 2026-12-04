@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Navigate, Outlet, useLocation } from 'react-router';
 import { APP_NAME, APP_TAGLINE } from '../config';
-import { useAuth } from '../lib/auth';
+import { hasRole, isAdmin, useAuth } from '../lib/auth';
+import { useExpenseAccess } from '../lib/expense-access';
 import { useData } from '../lib/data';
-import { Role, ROLE_LABEL } from '../lib/types';
+import { formatRoles, Role } from '../lib/types';
 import { supabase } from '../lib/supabase';
 
 interface NavItem { to: string; label: string; roles?: Role[] }
@@ -13,8 +14,12 @@ const NAV: NavItem[] = [
   { to: '/calendar', label: 'Calendar' },
   { to: '/travel', label: 'Travel', roles: ['admin', 'travel_manager', 'team_lead', 'rep'] },
   { to: '/pay', label: 'Pay' },
+  { to: '/expenses', label: 'Expenses' },
   { to: '/time-off', label: 'Time Off' },
   { to: '/help-desk', label: 'Help Desk' },
+  { to: '/reports', label: 'Reports', roles: ['admin'] },
+  { to: '/deals', label: 'Deals', roles: ['admin'] },
+  { to: '/profit-loss', label: 'P&L', roles: ['admin'] },
   { to: '/people', label: 'People', roles: ['admin'] },
   { to: '/teams', label: 'Teams', roles: ['admin'] },
   { to: '/activity', label: 'Activity', roles: ['admin'] },
@@ -23,6 +28,7 @@ const NAV: NavItem[] = [
 
 export default function Layout() {
   const { me, signOut } = useAuth();
+  const { compliance } = useExpenseAccess();
   const { unread } = useData();
   const [open, setOpen] = useState(false);
   const [openErrors, setOpenErrors] = useState(0);
@@ -31,7 +37,7 @@ export default function Layout() {
 
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
-    if (me?.role !== 'admin') return;
+    if (!isAdmin(me)) return;
     const check = () => supabase.from('error_log').select('id', { count: 'exact', head: true }).eq('status', 'open')
       .then(({ count }) => setOpenErrors(count ?? 0));
     const tickets = () => supabase.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'open')
@@ -41,10 +47,13 @@ export default function Layout() {
     void check();
     const t = setInterval(check, 60_000);
     return () => { clearInterval(t); clearInterval(t2); };
-  }, [me?.role, loc.pathname]);
+  }, [me, loc.pathname]);
 
   if (!me) return null;
-  const items = NAV.filter((n) => !n.roles || n.roles.includes(me.role));
+  const locked = compliance?.locked === true;
+  const items = NAV.filter((n) => !n.roles || n.roles.some((role) => hasRole(me, role)))
+    .filter((n) => !locked || n.to === '/expenses');
+  const lockedOut = locked && loc.pathname !== '/expenses' && loc.pathname !== '/account';
   const initials = me.full_name.split(/\s+/).map((s) => s[0]).join('').slice(0, 2).toUpperCase();
 
   return (
@@ -69,15 +78,17 @@ export default function Layout() {
                 {n.to === '/help-desk' && openTickets > 0 && <span className="count">{openTickets}</span>}
               </NavLink>
             ))}
-            <NavLink to="/notifications" className="nav-notify">
-              Notifications{unread > 0 && <span className="count">{unread}</span>}
-            </NavLink>
+            {!locked && (
+              <NavLink to="/notifications" className="nav-notify">
+                Notifications{unread > 0 && <span className="count">{unread}</span>}
+              </NavLink>
+            )}
             <div className="nav-user">
               <NavLink to="/account" className="user-chip" title="Account settings">
                 <span className="avatar">{initials}</span>
                 <span className="user-text">
                   <strong>{me.full_name}</strong>
-                  <small>{ROLE_LABEL[me.role]}</small>
+                  <small>{formatRoles(me)}</small>
                 </span>
               </NavLink>
               <button className="btn btn-ghost btn-sm" onClick={() => void signOut()}>Sign out</button>
@@ -86,7 +97,10 @@ export default function Layout() {
         </div>
       </header>
       <main className="main">
-        <Outlet />
+        {compliance && compliance.reminders.length > 0 && (
+          <p role="status">An expense week is five or more days overdue. Submit it, or declare no expenses, before access locks at twelve days.</p>
+        )}
+        {lockedOut ? <Navigate to="/expenses" replace /> : <Outlet />}
       </main>
     </div>
   );

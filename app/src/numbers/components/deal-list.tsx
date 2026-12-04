@@ -1,0 +1,319 @@
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { dealAssigneeView, type AppScreen } from '../lib/access';
+import { useEmployeeSession } from '../lib/employee-session';
+import { importManifestDeals } from '../lib/import-manifest-deals';
+import { clearedDealFilters, matchingDeals, type DealFilters } from '../lib/filter-deals';
+import { loadDeals } from '../lib/load-deals';
+import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-deals';
+import { DealFiltersBar } from './deal-filters';
+import { DealNotes } from './deal-notes';
+import { DealStatusControl } from './deal-status';
+
+type DealSource = Extract<AppScreen, 'my-deals' | 'team-deals' | 'all-deals'>;
+
+type DealState =
+  | { status: 'loading' }
+  | { status: 'ready'; rows: DealRow[] }
+  | { status: 'error'; message: string };
+
+function line(label: string, value: string) {
+  const shown = value === '' ? '—' : value;
+  return (
+    <Text key={label} style={styles.detail}>
+      {label}: {shown}
+    </Text>
+  );
+}
+
+function optionalLine(label: string, value: string | null) {
+  if (value === null) {
+    return null;
+  }
+  return line(label, value);
+}
+
+function DealBlock({
+  deal,
+  onStatus,
+}: {
+  deal: DealRow;
+  onStatus?: (dealId: string, status: DealStatus) => void;
+}) {
+  const client = [deal.clientGivenName, deal.clientFamilyName].filter((part) => part !== '').join(' ');
+  return (
+    <View style={styles.deal}>
+      <Text style={styles.show}>{deal.showName}</Text>
+      <Text style={styles.booking}>Booking ID {deal.bookingId}</Text>
+      {line('Client', client)}
+      {line('Email', deal.clientEmail)}
+      {line('Cell', deal.clientCell)}
+      {optionalLine('Location', deal.location)}
+      {optionalLine('Appointment time', deal.appointmentTime)}
+      {optionalLine('Resort', deal.resortName)}
+      {optionalLine('Caller', deal.callerName)}
+      {optionalLine('Booking date', deal.bookingDate)}
+      {optionalLine('Source notes', deal.sourceNotes)}
+      {line('Category', deal.showCode)}
+      {line('Sale price', `$${deal.salePrice}`)}
+      {line('Deal status', dealStatusLabel(deal.confirmedStatus))}
+      {onStatus ? (
+        <DealStatusControl
+          dealId={deal.dealId}
+          onChanged={(status) => onStatus(deal.dealId, status)}
+          status={deal.confirmedStatus}
+        />
+      ) : null}
+      {line('Appointment CONF/CXL', deal.appointmentConfCxl)}
+      {line('Road team', deal.roadTeams)}
+      {line('Reps', deal.assigneeNames ?? deal.assigneeIds)}
+      <DealNotes dealId={deal.dealId} />
+    </View>
+  );
+}
+
+export function DealList({ source }: { source: DealSource }) {
+  const session = useEmployeeSession();
+  const view = dealAssigneeView(session.roles, source);
+  const [loaded, setLoaded] = useState<{ key: string; state: DealState } | null>(null);
+  const [filters, setFilters] = useState<DealFilters>(clearedDealFilters);
+  const [query, setQuery] = useState('');
+  const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
+  const [reloadToken, setReloadToken] = useState(0);
+  const [importing, setImporting] = useState(false);
+  const [importMessage, setImportMessage] = useState('');
+  const isAdmin = session.roles.includes('admin');
+  const loadKey = `${session.accountId ?? ''}:${source}:${view}:${reloadToken}`;
+  const state: DealState = loaded?.key === loadKey ? loaded.state : { status: 'loading' };
+
+  useEffect(() => {
+    if (!session.accountId) return;
+    let cancelled = false;
+    const key = `${session.accountId}:${source}:${view}:${reloadToken}`;
+    void loadDeals(source, view).then((result) => {
+      if (cancelled) {
+        return;
+      }
+      if (result.state === 'error') {
+        const message =
+          result.kind === 'network'
+            ? 'Could not load deals. Check your connection and try again.'
+            : 'The deal list could not be shown.';
+        setLoaded({ key, state: { status: 'error', message } });
+        return;
+      }
+      setLoaded({ key, state: { status: 'ready', rows: result.rows } });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, view, reloadToken, session.accountId]);
+
+  async function importWrittenDeals() {
+    if (!isAdmin || importing) {
+      return;
+    }
+    setImporting(true);
+    setImportMessage('');
+    const result = await importManifestDeals();
+    setImporting(false);
+    if (result.state === 'error') {
+      setImportMessage(
+        result.kind === 'network'
+          ? 'Could not import the manifest deals. Check your connection and try again.'
+          : 'The manifest deals could not be imported.',
+      );
+      return;
+    }
+    setImportMessage(`Imported ${result.dealCount} written deals.`);
+    setReloadToken((current) => current + 1);
+  }
+
+  if (state.status === 'loading') {
+    return (
+      <ScrollView contentContainerStyle={styles.container} style={styles.screen}>
+        <ActivityIndicator />
+        <Text style={styles.message}>Loading deals…</Text>
+      </ScrollView>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <ScrollView contentContainerStyle={styles.container} style={styles.screen}>
+        <Text accessibilityRole="alert" style={styles.message}>
+          {state.message}
+        </Text>
+      </ScrollView>
+    );
+  }
+  const needle = query.trim().toLocaleLowerCase('en-US');
+  const matchedIds = new Set(
+    (source === 'all-deals' ? matchingDeals(state.rows, filters) : state.rows)
+      .filter((deal) => {
+        if (source !== 'all-deals') return true;
+        if (officeStatus !== 'all' && deal.confirmedStatus !== officeStatus) return false;
+        if (needle === '') return true;
+        const text = [
+          deal.bookingId,
+          deal.showName,
+          deal.clientGivenName,
+          deal.clientFamilyName,
+          deal.clientEmail,
+          deal.clientCell,
+          deal.salePrice,
+          dealStatusLabel(deal.confirmedStatus),
+          deal.assigneeNames ?? '',
+          ...deal.assignees.flatMap((rep) => (rep.sourceName ? [rep.sourceName] : [])),
+        ].join(' ').toLocaleLowerCase('en-US');
+        return text.includes(needle);
+      })
+      .map((deal) => deal.dealId),
+  );
+  return (
+    <ScrollView
+      contentContainerStyle={state.rows.length === 0 ? styles.container : styles.list}
+      keyboardShouldPersistTaps="handled"
+      removeClippedSubviews={false}
+      style={styles.screen}
+    >
+      <Text style={styles.note}>
+        {source === 'all-deals'
+          ? 'Support and admin can set Pending, Paid in Full, or Canceled. The change is stored immediately and does not need approval.'
+          : 'Deal status is shown here. Only support and admin can change a deal.'}
+      </Text>
+      {source === 'all-deals' && isAdmin ? (
+        <Pressable accessibilityRole="button" disabled={importing} onPress={() => void importWrittenDeals()} style={styles.choice}>
+          <Text>{importing ? 'Importing…' : 'Import written deals'}</Text>
+        </Pressable>
+      ) : null}
+      {importMessage !== '' ? <Text style={styles.detail}>{importMessage}</Text> : null}
+      {source === 'all-deals' ? (
+        <>
+          <TextInput
+            accessibilityLabel="Search deals"
+            autoCapitalize="none"
+            onChangeText={setQuery}
+            placeholder="Booking, client, or rep"
+            style={styles.search}
+            value={query}
+          />
+          <Text style={styles.detail}>Office status</Text>
+          <View style={styles.statusRow}>
+            {(['all', 'pending', 'paid_in_full', 'canceled'] as const).map((status) => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: officeStatus === status }}
+                key={status}
+                onPress={() => setOfficeStatus(status)}
+                style={[styles.choice, officeStatus === status && styles.statusOn]}
+              >
+                <Text>{status === 'all' ? 'All statuses' : dealStatusLabel(status)}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <DealFiltersBar filters={filters} onChange={setFilters} rows={state.rows} />
+          <Text style={styles.detail}>{matchedIds.size} of {state.rows.length} written deals. Rep names can be unmatched to an employee.</Text>
+        </>
+      ) : null}
+      {state.rows.length === 0 ? (
+        <Text style={styles.message}>No deals were returned.</Text>
+      ) : source === 'all-deals' && matchedIds.size === 0 ? (
+        <Text style={styles.message}>No deals match these filters.</Text>
+      ) : null}
+      {state.rows.map((deal) => {
+        const shown = matchedIds.has(deal.dealId);
+        return (
+          <View key={deal.dealId} style={shown ? undefined : styles.hidden}>
+            <DealBlock
+              deal={deal}
+              onStatus={
+                source === 'all-deals'
+                  ? (dealId, status) => {
+                      setLoaded((current) => {
+                        if (!current || current.key !== loadKey || current.state.status !== 'ready') {
+                          return current;
+                        }
+                        return {
+                          key: current.key,
+                          state: {
+                            status: 'ready',
+                            rows: current.state.rows.map((row) =>
+                              row.dealId === dealId ? { ...row, confirmedStatus: status } : row,
+                            ),
+                          },
+                        };
+                      });
+                    }
+                  : undefined
+              }
+            />
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+  },
+  container: {
+    flexGrow: 1,
+    padding: 24,
+  },
+  list: {
+    padding: 24,
+  },
+  note: {
+    fontSize: 15,
+    marginBottom: 16,
+  },
+  message: {
+    fontSize: 16,
+    marginTop: 12,
+    textAlign: 'center',
+  },
+  hidden: {
+    display: 'none',
+  },
+  deal: {
+    borderTopWidth: 1,
+    marginTop: 16,
+    paddingTop: 12,
+  },
+  show: {
+    fontSize: 18,
+    fontWeight: '600',
+  },
+  booking: {
+    fontSize: 16,
+    marginTop: 4,
+  },
+  detail: {
+    fontSize: 16,
+    marginTop: 4,
+  },
+  choice: {
+    borderWidth: 1,
+    marginBottom: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  search: {
+    borderWidth: 1,
+    fontSize: 16,
+    marginBottom: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  statusOn: {
+    borderColor: '#111',
+  },
+});

@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Badge, Card, Empty, Field, Modal, PageHeader, Spinner, Tabs, TeamDot } from '../components/ui';
 import { isTravel, useAuth } from '../lib/auth';
 import { useData } from '../lib/data';

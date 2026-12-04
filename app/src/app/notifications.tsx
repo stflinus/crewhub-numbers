@@ -46,7 +46,7 @@ export default function Notifications() {
         {rows.length > unread.length && <View style={{ flex: 1 }}><Button small kind="ghost" title="Clear read" onPress={() => void clearRead()} /></View>}
       </View>
       <Card>
-        {rows.length === 0 ? <Empty>You're all caught up.</Empty> : rows.map((n, i) => (
+        {rows.length === 0 ? <Empty>You are all caught up.</Empty> : rows.map((n, i) => (
           <Pressable key={n.id} onPress={() => open(n)}
             style={({ pressed }) => ({ paddingVertical: 12, borderBottomWidth: i === rows.length - 1 ? 0 : 1, borderBottomColor: C.line, opacity: pressed ? 0.6 : n.read_at ? 0.65 : 1, flexDirection: 'row', gap: 10 })}>
             <View style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, backgroundColor: n.read_at ? 'transparent' : C.accent }} />

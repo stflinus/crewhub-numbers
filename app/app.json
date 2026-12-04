@@ -47,7 +47,8 @@
           "imageWidth": 160,
           "backgroundColor": "#0F2742"
         }
-      ]
+      ],
+      "expo-font"
     ],
     "scheme": "crewhub",
     "experiments": {

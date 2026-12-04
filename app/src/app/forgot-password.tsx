@@ -24,7 +24,7 @@ export default function ForgotPassword() {
           <Text style={s.body}>If that email belongs to a CrewHub account, a reset link is on its way. Open it, choose a new password, then come back and sign in.</Text>
         ) : (
           <>
-            <Text style={[s.body, { marginBottom: 12 }]}>Enter your work email and we'll send you a link to choose a new password.</Text>
+            <Text style={[s.body, { marginBottom: 12 }]}>Enter your work email and we will send you a link to choose a new password.</Text>
             <Field label="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
             <Button title="Send reset link" onPress={() => void send()} busy={busy} disabled={!email.includes('@')} />
           </>
