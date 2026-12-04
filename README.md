@@ -23,7 +23,13 @@ Use Git, Node.js, and npm. The development laptop uses **Node.js 26.13.1**. This
 
 ### 2. Configure the shared development backend
 
-Ask Kai for the **crewhub-dev URL, public anon key, and test-account credentials**. Actual environment files, passwords, and private keys are not included in this checkout. You do not need to create a database or rerun migrations to use the existing development backend.
+The **crewhub-dev** connection settings and test logins are provided below for Paul's development walkthrough. Environment files remain local; copy the supplied settings into them. You do not need to create a database or rerun migrations to use the existing development backend.
+
+- Project: `crewhub-dev`
+- Project reference: `ipbuicieeqowtulemzmv`
+- Project URL: `https://ipbuicieeqowtulemzmv.supabase.co`
+
+The supplied key is a **public publishable client key**. This code reads it through the existing environment variable names ending in `ANON_KEY`.
 
 From the repository root, make the local configuration files:
 
@@ -37,19 +43,19 @@ For an existing configured checkout, edit the existing files instead of overwrit
 In `app/.env`:
 
 ```dotenv
-EXPO_PUBLIC_SUPABASE_URL=https://YOUR-DEV-PROJECT.supabase.co
-EXPO_PUBLIC_SUPABASE_ANON_KEY=YOUR-DEV-PUBLIC-ANON-KEY
+EXPO_PUBLIC_SUPABASE_URL=https://ipbuicieeqowtulemzmv.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_H94gqlnmx00v68sJjXxj3w_Fh_SFHmc
 EXPO_PUBLIC_WEB_URL=http://YOUR-COMPUTER-LAN-IP:5173
 ```
 
 In `web/.env`:
 
 ```dotenv
-VITE_SUPABASE_URL=https://YOUR-DEV-PROJECT.supabase.co
-VITE_SUPABASE_ANON_KEY=YOUR-DEV-PUBLIC-ANON-KEY
+VITE_SUPABASE_URL=https://ipbuicieeqowtulemzmv.supabase.co
+VITE_SUPABASE_ANON_KEY=sb_publishable_H94gqlnmx00v68sJjXxj3w_Fh_SFHmc
 ```
 
-Both clients must use the **same** development project. Do not configure a separate Numbers database. Only public client keys belong here; never use a service-role key, database password, or Google credential in either client.
+Both clients must use the **same** development project. Do not configure a separate Numbers database. Only public client keys belong in these environment variables; never use a service-role key, database password, or Google credential in either client.
 
 `EXPO_PUBLIC_WEB_URL` is used for website links such as password setup and tools that still open the website. A phone cannot reach your computer through `localhost`; use your computer's LAN IP and run the website with `--host` below when testing those links. Do not copy Kai's LAN IP onto a different computer. Existing `app/.env.local` or shell variables can override `app/.env`; check those if the wrong backend is loading.
 
@@ -108,14 +114,22 @@ The Expo browser preview does not replace physical Android/iOS testing. Press **
 
 ## Test accounts and walkthrough
 
-Passwords are shared separately by Kai. Use development accounts only.
+Current handoff credentials supplied by Kai on **December 4, 2026**:
 
-| Account | Main check |
-| --- | --- |
-| `admin@test.com` | Current Reports, All deals, P&L, admin pages, expense first approval |
-| `rep@test.com` | Own expense form, private receipt upload/open, no-expenses submission, restricted navigation |
-| `finalapprover@test.com` | Final expense approval after first approval |
-| `teamlead@test.com` | Own expenses and team access; another person's receipt must stay private |
+**Shared password for all eight test accounts: `Apricorn`** (case-sensitive).
+
+These accounts belong to **crewhub-dev only**. They operate on shared development records.
+
+| Account | Roles | Employee code | Main check |
+| --- | --- | --- | --- |
+| `admin@test.com` | `admin` | `TEST-ADMIN` | Reports, All deals, P&L, admin pages, expense first approval |
+| `rep@test.com` | `rep` | `TEST-REP` | Own expenses, receipts, no-expenses submission, restricted navigation |
+| `teamlead@test.com` | `team_lead` | `TEST-TEAM-LEAD` | Own expenses and team access; another person's receipt stays private |
+| `support@test.com` | `support` | `TEST-SUPPORT` | Support access and role restrictions |
+| `travelmanager@test.com` | `travel_manager` | `TEST-TRAVEL` | Travel-manager access and role restrictions |
+| `callcenter@test.com` | `call_center` | `TEST-CALL-CENTER` | Call-center access and role restrictions |
+| `finalapprover@test.com` | `final_approver` | `TEST-FINAL` | Final expense approval after first approval |
+| `adminfinal@test.com` | `admin`, `final_approver` | `TEST-ADMIN-FINAL` | Both admin and final-approver navigation; approval rules still apply |
 
 Admin and final approver are separate permissions. An admin alone does not grant final approval. Manifest salesman names have not been matched to these test identities, so personal/team deal lists can be empty even when admin All deals has records.
 
@@ -190,6 +204,6 @@ For a new backend, migrations alone do not populate the manifest, publish a snap
 | QR link asks for a missing custom app | Restart with `npm --prefix app start -- --go -c`. |
 | CrewHub splash stays on screen | Check Metro for a bundle request and errors. Fully close Expo Go and reconnect to the current printed URL. Do not assume a silent splash means a passing test. |
 | LAN URL will not open | Check same-network reachability, device local-network permission, and computer firewall. Use the current Metro URL, not an old screenshot. |
-| Connection/setup message | Check environment values and restart the affected dev server. No credentials are bundled. |
+| Connection/setup message | Copy the supplied development connection settings into the local environment files and restart the affected dev server. |
 | Missing function/table or denied access | Confirm crewhub-dev, the signed-in account's server roles, and the active migration chain; do not bypass permissions or point at production. |
 | Reports show missing coverage or unmatched reps | These are source/mapping limitations; do not fabricate rows or match salesmen to test accounts. |
