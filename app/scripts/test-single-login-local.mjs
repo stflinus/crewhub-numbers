@@ -280,7 +280,8 @@ try {
   console.log('local authenticated browser checks passed');
 
   const webRoot = resolve(repoRoot, 'web');
-  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
+  const webPort = 4173;
+  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {
     cwd: webRoot,
     env: { ...process.env, VITE_SUPABASE_URL: `http://127.0.0.1:${proxyPort}`, VITE_SUPABASE_ANON_KEY: 'local-anon-key' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -289,7 +290,11 @@ try {
   vite.stdout.on('data', (chunk) => { viteLog += chunk.toString(); });
   vite.stderr.on('data', (chunk) => { viteLog += chunk.toString(); });
   for (let attempt = 0; attempt < 40 && !/Local:/.test(viteLog); attempt += 1) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!/Local:/.test(viteLog)) {
+    vite.kill();
+    throw new Error(`local web server did not start\n${viteLog}`);
   }
   const admin = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const webRequests = [];
@@ -298,7 +303,7 @@ try {
   });
   try {
     async function webSignIn(email) {
-      await admin.goto('http://127.0.0.1:5173/');
+      await admin.goto(`http://127.0.0.1:${webPort}/`);
       await admin.getByLabel('Email', { exact: true }).fill(email);
       await admin.getByLabel('Password', { exact: true }).fill('local-pass');
       await admin.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -310,7 +315,7 @@ try {
     await expect(admin.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
     await expect(admin.getByRole('button', { name: 'Add person', exact: true })).toBeVisible();
     await expect(admin.getByText('found-rep@x.com', { exact: true })).toBeVisible();
-    await admin.goto('http://127.0.0.1:5173/teams');
+    await admin.goto(`http://127.0.0.1:${webPort}/teams`);
     await expect(admin.getByRole('heading', { name: 'Teams', exact: true })).toBeVisible();
     await expect(admin.getByRole('heading', { name: 'Foundation Alpha', exact: true })).toBeVisible();
     await admin.reload();
@@ -319,9 +324,9 @@ try {
     await expect(admin.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
     await admin.goForward();
     await expect(admin.getByRole('heading', { name: 'Teams', exact: true })).toBeVisible();
-    await admin.goto('http://127.0.0.1:5173/activity');
+    await admin.goto(`http://127.0.0.1:${webPort}/activity`);
     await expect(admin.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
-    await admin.goto('http://127.0.0.1:5173/pay');
+    await admin.goto(`http://127.0.0.1:${webPort}/pay`);
     await expect(admin.getByRole('heading', { name: 'My paystubs' })).toBeVisible();
     await expect(admin.getByRole('button', { name: 'Upload paystubs', exact: true })).toBeVisible();
     await admin.getByRole('button', { name: 'Sign out', exact: true }).click();
@@ -329,12 +334,12 @@ try {
 
     await webSignIn('n2-rep@x.com');
     for (const path of ['/people', '/teams', '/activity', '/errors']) {
-      await admin.goto(`http://127.0.0.1:5173${path}`);
+      await admin.goto(`http://127.0.0.1:${webPort}${path}`);
       await expect(admin.getByRole('heading', { name: 'Staffing', exact: true })).toBeVisible();
       await expect(admin.getByRole('button', { name: 'Add person', exact: true })).toHaveCount(0);
     }
     await expect(admin.getByText('found-rep@x.com')).toHaveCount(0);
-    await admin.goto('http://127.0.0.1:5173/pay');
+    await admin.goto(`http://127.0.0.1:${webPort}/pay`);
     await expect(admin.getByRole('heading', { name: 'My paystubs' })).toBeVisible();
     await expect(admin.getByRole('button', { name: 'Upload paystubs', exact: true })).toHaveCount(0);
     console.log('local web admin walkthrough passed');

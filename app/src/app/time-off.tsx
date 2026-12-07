@@ -7,10 +7,9 @@ import { useData } from '../lib/data';
 import { formatDateTime, formatRange, overlaps, todayIso } from '../lib/dates';
 import { reportError, toast } from '../lib/errors';
 import { supabase } from '../lib/supabase';
-import { TimeOff, TimeOffStatus } from '../lib/types';
+import { TIME_OFF_LABEL, TimeOff, TimeOffStatus } from '../lib/types';
 
 const TONE: Record<TimeOffStatus, 'green' | 'red' | 'amber' | 'grey'> = { approved: 'green', denied: 'red', pending: 'amber', cancelled: 'grey' };
-const LABEL: Record<TimeOffStatus, string> = { approved: 'Approved', denied: 'Denied', pending: 'Pending', cancelled: 'Cancelled' };
 
 export default function TimeOffScreen() {
   const { me } = useAuth();
@@ -23,13 +22,21 @@ export default function TimeOffScreen() {
   const [showPast, setShowPast] = useState(false);
 
   const loadReasons = useCallback(async () => {
-    const { data } = await supabase.from('time_off_reasons').select('*');
+    const { data, error } = await supabase.from('time_off_reasons').select('*');
+    if (error) {
+      void reportError('time_off/reasons', error, 'Time off reasons could not be loaded.', '/time-off');
+      return;
+    }
     setReasons(Object.fromEntries((data ?? []).map((r: { time_off_id: string; reason: string }) => [r.time_off_id, r.reason])));
   }, []);
   useEffect(() => {
     let cancelled = false;
-    void supabase.from('time_off_reasons').select('*').then(({ data }) => {
+    void supabase.from('time_off_reasons').select('*').then(({ data, error }) => {
       if (cancelled) return;
+      if (error) {
+        void reportError('time_off/reasons', error, 'Time off reasons could not be loaded.', '/time-off');
+        return;
+      }
       setReasons(Object.fromEntries((data ?? []).map((r: { time_off_id: string; reason: string }) => [r.time_off_id, r.reason])));
     });
     return () => { cancelled = true; };
@@ -56,7 +63,7 @@ export default function TimeOffScreen() {
   async function setStatus(t: TimeOff, status: TimeOffStatus) {
     const { error } = await supabase.from('time_off').update({ status }).eq('id', t.id);
     if (error) return void reportError('time_off/status', error, 'The request could not be updated.', '/time-off');
-    toast(`Marked ${LABEL[status].toLowerCase()}`);
+    toast(`Marked ${TIME_OFF_LABEL[status].toLowerCase()}`);
     await reload();
   }
   function cancel(t: TimeOff) {
@@ -67,7 +74,7 @@ export default function TimeOffScreen() {
           const { error } = t.status === 'pending'
             ? await supabase.from('time_off').delete().eq('id', t.id)
             : await supabase.from('time_off').update({ status: 'cancelled' }).eq('id', t.id);
-          if (error) return void reportError('time_off/cancel', error, 'The request could not be cancelled.', '/time-off');
+          if (error) return void reportError('time_off/cancel', error, 'The request could not be canceled.', '/time-off');
           await reload();
         },
       },
@@ -90,7 +97,7 @@ export default function TimeOffScreen() {
       <View style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.line, gap: 4 }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <Text style={[s.rowTitle, { flex: 1 }]}>{mineRow ? formatRange(t.start_date, t.end_date) : personName(t.person_id)}</Text>
-          <Badge tone={TONE[t.status]}>{LABEL[t.status]}</Badge>
+          <Badge tone={TONE[t.status]}>{TIME_OFF_LABEL[t.status]}</Badge>
         </View>
         {!mineRow && <Muted>{formatRange(t.start_date, t.end_date)}</Muted>}
         {reasons[t.id] ? <Muted>Reason: {reasons[t.id]}</Muted> : null}

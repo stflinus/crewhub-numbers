@@ -761,14 +761,10 @@ assert.equal(statusLoad.includes('employee_id'), false);
 assert.equal(statusLoad.includes('created_at'), false);
 assert.equal(access.includes('Viewing all teams is not available yet.'), false);
 assert.equal(access.includes('Changes that require approval'), false);
-assert.equal(
-  access.includes('First approval of pay and reimbursements is not available yet.'),
-  true,
-);
-assert.equal(
-  access.includes('Final approval of pay and reimbursements is not available yet.'),
-  true,
-);
+assert.equal(access.includes('First approval of pay and reimbursements is not available yet.'), false);
+assert.equal(access.includes('Commission first approval is not on this screen yet.'), true);
+assert.equal(access.includes('Final approval of pay and reimbursements is not available yet.'), false);
+assert.equal(access.includes('Commission final approval is not on this screen yet.'), true);
 
 const filtersUi = fs.readFileSync(new URL('../components/deal-filters.tsx', import.meta.url), 'utf8');
 const filterLogic = fs.readFileSync(new URL('../lib/filter-deals.ts', import.meta.url), 'utf8');

@@ -1,6 +1,7 @@
 {
   "name": "crewhub-app",
   "version": "1.0.0",
+  "type": "module",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

@@ -7,6 +7,7 @@ import { visibleNavigation } from '../../lib/access';
 import { checkAppHealth } from '../../lib/app-health';
 import { useEmployeeSession } from '../../lib/employee-session';
 import type { EmployeeRole } from '../../lib/parse-current-employee';
+import { ROLE_LABEL } from '../../../lib/types';
 
 type DatabaseCheckState =
   | { status: 'idle' }
@@ -15,21 +16,11 @@ type DatabaseCheckState =
   | { status: 'missing' }
   | { status: 'error'; message: string };
 
-const roleLabels: Record<EmployeeRole, string> = {
-  rep: 'Rep',
-  team_lead: 'Team lead',
-  support: 'Support',
-  admin: 'Admin',
-  final_approver: 'Final approver',
-  travel_manager: 'Travel manager',
-  call_center: 'Call center',
-};
-
 function formatRoles(roles: EmployeeRole[]): string {
   if (roles.length === 0) {
     return 'No roles assigned.';
   }
-  return roles.map((role) => roleLabels[role]).join(', ');
+  return roles.map((role) => ROLE_LABEL[role]).join(', ');
 }
 
 export const missingEmployeeMappingMessage =

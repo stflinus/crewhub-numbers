@@ -75,7 +75,7 @@ assert.equal(EXPENSE_RULES.includes('cannot be edited'), true);
 assert.equal(EXPENSE_RULES.includes('Mike gives final approval'), true);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('exact time of day on Friday'), false);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('changed or deleted'), false);
-assert.equal(EXPENSE_UNRESOLVED_RULES.includes('Receipt size'), true);
+assert.equal(EXPENSE_UNRESOLVED_RULES.includes('Receipt size'), false);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('Access stays unlocked'), false);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('whether a receipt is required'), false);
 
@@ -641,5 +641,65 @@ assert.equal(itemMigration.includes('expense_payments'), false);
 assert.equal(expenseHome.includes('Preview'), true);
 assert.equal(expenseHome.includes('Replace'), true);
 assert.equal(expenseHome.includes('Remove'), true);
+
+const {
+  RECEIPT_EMPTY,
+  RECEIPT_MAX_BYTES,
+  RECEIPT_RENAMED,
+  RECEIPT_TOO_LARGE,
+  RECEIPT_TYPE,
+  receiptRejection,
+  receiptStorageName,
+  receiptUploadResult,
+} = await import('../supabase/functions/_shared/receipt-file.ts');
+const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+const text = new Uint8Array([0x68, 0x65, 0x6c, 0x6c, 0x6f]);
+assert.equal(receiptRejection('parking.pdf', pdf.length, pdf), null);
+assert.equal(receiptRejection('PHOTO.JPG', jpeg.length, jpeg), null);
+assert.equal(receiptRejection('photo.jpeg', jpeg.length, jpeg), null);
+assert.equal(receiptRejection('receipt.PNG', png.length, png), null);
+assert.equal(receiptRejection('empty.pdf', 0, new Uint8Array()), RECEIPT_EMPTY);
+assert.equal(receiptRejection('notes.txt', text.length, text), RECEIPT_TYPE);
+assert.equal(receiptRejection('scan.heic', jpeg.length, jpeg), RECEIPT_TYPE);
+assert.equal(receiptRejection('photo.gif', gif.length, gif), RECEIPT_TYPE);
+assert.equal(receiptRejection('photo.jpg', gif.length, gif), RECEIPT_RENAMED);
+assert.equal(receiptRejection('notes.pdf', text.length, text), RECEIPT_RENAMED);
+assert.equal(receiptRejection('photo.png', pdf.length, pdf), RECEIPT_RENAMED);
+const exact = new Uint8Array(RECEIPT_MAX_BYTES);
+exact.set(pdf);
+assert.equal(receiptRejection('exact.pdf', exact.length, exact), null);
+const over = new Uint8Array(RECEIPT_MAX_BYTES + 1);
+over.set(pdf);
+assert.equal(receiptRejection('big.pdf', over.length, over), RECEIPT_TOO_LARGE);
+assert.equal(receiptRejection('big.exe', over.length, over), RECEIPT_TOO_LARGE);
+assert.equal(receiptStorageName('expense-reimbursement.pdf'), 'receipt.pdf');
+assert.equal(receiptStorageName('week-expense-reimbursement.pdf').endsWith('-expense-reimbursement.pdf'), false);
+assert.throws(() => receiptUploadResult(400, { error: RECEIPT_RENAMED }), new RegExp(RECEIPT_RENAMED.replace(/[.]/g, '\\.')));
+assert.equal(receiptUploadResult(200, { path: 'person/file.pdf' }), 'person/file.pdf');
+const receiptLimits = fs.readFileSync(new URL('../../../../supabase/migrations/20261207180000_receipt_file_limits.sql', import.meta.url), 'utf8');
+assert.equal(receiptLimits.includes('file_size_limit = 10485760'), true);
+assert.equal(receiptLimits.includes("'image/jpeg'"), true);
+assert.equal(receiptLimits.includes("'image/png'"), true);
+assert.equal(receiptLimits.includes("'application/pdf'"), true);
+assert.equal(receiptLimits.includes('%-expense-reimbursement.pdf'), true);
+assert.equal(receiptLimits.includes('10485760'), true);
+assert.equal(receiptFiles.includes('receiptRejection'), true);
+assert.equal(receiptFiles.includes("mimeTypes: ['application/pdf', 'image/jpeg', 'image/png']"), true);
+assert.equal(receiptFiles.includes("mimeTypes: ['image/*', 'application/pdf']"), false);
+assert.equal(receiptFiles.includes('functions/v1/receipt-upload'), true);
+const webFiles = fs.readFileSync(new URL('../../../../web/src/lib/files.ts', import.meta.url), 'utf8');
+assert.equal(webFiles.includes('receiptRejection'), true);
+assert.equal(webFiles.includes('functions/v1/receipt-upload'), true);
+assert.equal(page.includes('uploadReceipt'), true);
+assert.equal(page.includes('accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"'), true);
+const receiptFunction = fs.readFileSync(new URL('../supabase/functions/receipt-upload/index.ts', import.meta.url), 'utf8');
+assert.equal(receiptFunction.includes('receiptRejection'), true);
+assert.equal(receiptFunction.includes('RECEIPT_CONTENT_TYPE'), true);
+assert.equal(receiptFunction.includes('x-upsert'), true);
+assert.equal(EXPENSE_RULES.includes('10 MB'), true);
+assert.equal(EXPENSE_RULES.includes('Renaming a file does not change its type.'), true);
 
 console.log('expense tests passed');

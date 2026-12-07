@@ -8,7 +8,7 @@ import { ExpensePdfFrame, type ExpensePdfHandle } from '../components/ExpensePdf
 import { useAuth } from '../lib/auth';
 import { formatDateTime, formatRange } from '../lib/dates';
 import { useExpenseAccess } from '../lib/expense-access';
-import { deleteReceiptFile, receiptPreview, uploadExpenseForm, uploadFile, viewFile } from '../lib/files';
+import { deleteReceiptFile, receiptPreview, uploadExpenseForm, uploadReceipt, viewFile } from '../lib/files';
 import {
   addExpenseLine,
   attachExpenseReceipt,
@@ -245,7 +245,7 @@ export default function Expenses() {
     await commit('draft', 'lines');
     const lineId = lineIdsRef.current[index];
     if (!lineId) throw new Error('Enter the expense item before attaching its receipt.');
-    const path = await uploadFile('receipts', me.id, file);
+    const path = await uploadReceipt(me.id, file);
     await attachExpenseReceipt(lineId, path, file.name);
     if (replace) await removeExpenseReceipt(replace.receiptId);
     const leftover = replace ? await forgetStoredFile(replace.storagePath) : '';
@@ -372,7 +372,7 @@ export default function Expenses() {
                       {editable && receipt.storagePath ? (
                         <label className="btn btn-ghost btn-sm">
                           Replace
-                          <input aria-label={`Replace receipt for line ${index + 1}`} type="file" disabled={busy} onChange={(event) => {
+                          <input aria-label={`Replace receipt for line ${index + 1}`} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" disabled={busy} onChange={(event) => {
                             const file = event.target.files?.[0];
                             event.target.value = '';
                             if (!file) return;
@@ -386,7 +386,7 @@ export default function Expenses() {
                   {editable && (line?.receipts.length ?? 0) === 0 && (
                     <label className="btn btn-ghost btn-sm">
                       Attach receipt
-                      <input aria-label={`Receipt for line ${index + 1}`} type="file" disabled={busy} onChange={(event) => {
+                      <input aria-label={`Receipt for line ${index + 1}`} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" disabled={busy} onChange={(event) => {
                         const file = event.target.files?.[0];
                         event.target.value = '';
                         if (!file) return;

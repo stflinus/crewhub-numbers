@@ -5,6 +5,12 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../../lib/config';
 import { reportError } from '../../lib/errors';
+import {
+  RECEIPT_NAME_HEADER,
+  RECEIPT_SIGN_IN,
+  receiptRejection,
+  receiptUploadResult,
+} from '../supabase/functions/_shared/receipt-file';
 import { supabase } from './supabase';
 
 const safeFileName = (name: string) => name.replace(/[^\w.\- ]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120) || 'receipt';
@@ -31,7 +37,7 @@ export async function pickReceiptFile(): Promise<{ file: UploadableFile; fileNam
     return await new Promise((resolve) => {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = 'image/*,application/pdf';
+      input.accept = '.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png';
       let settled = false;
       const finish = (value: { file: UploadableFile; fileName: string } | null) => {
         if (settled) return;
@@ -48,7 +54,7 @@ export async function pickReceiptFile(): Promise<{ file: UploadableFile; fileNam
       input.click();
     });
   }
-  const picked = await File.pickFileAsync({ mimeTypes: ['image/*', 'application/pdf'] });
+  const picked = await File.pickFileAsync({ mimeTypes: ['application/pdf', 'image/jpeg', 'image/png'] });
   if (picked.canceled) return null;
   return { file: picked.result, fileName: picked.result.name || 'receipt' };
 }
@@ -72,11 +78,25 @@ export async function deleteReceiptFile(path: string): Promise<void> {
 
 /** Stores a receipt at people.id/uuid-fileName in the private receipts bucket. */
 export async function uploadReceipt(personId: string, file: UploadableFile, fileName: string): Promise<string> {
-  const path = `${personId}/${Crypto.randomUUID()}-${safeFileName(fileName)}`;
-  const body = await file.arrayBuffer();
-  const contentType = file.type || guessType(fileName) || 'application/octet-stream';
-  const { error } = await supabase.storage.from('receipts').upload(path, body, { contentType, upsert: false });
-  if (error) throw new Error(error.message);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const rejection = receiptRejection(fileName, bytes.byteLength, bytes);
+  if (rejection) throw new Error(rejection);
+  const { data: session } = await supabase.auth.getSession();
+  const token = session.session?.access_token;
+  if (!token) throw new Error(RECEIPT_SIGN_IN);
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/receipt-upload`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: SUPABASE_ANON_KEY,
+      'Content-Type': 'application/octet-stream',
+      [RECEIPT_NAME_HEADER]: encodeURIComponent(fileName),
+    },
+    body: bytes,
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  const path = receiptUploadResult(response.status, payload);
+  if (!path.startsWith(`${personId}/`)) throw new Error(RECEIPT_SIGN_IN);
   return path;
 }
 

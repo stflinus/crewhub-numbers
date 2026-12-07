@@ -48,7 +48,7 @@ export default function CalendarPage() {
         push(day, {
           key: `e${e.id}${day}`, kind: 'event', color: tm?.color ?? '#10243e',
           label: `${e.all_day || day !== start ? '' : format(new Date(e.starts_at), 'h:mma').toLowerCase() + ' '}${e.title}`,
-          title: e.cancelled ? 'Cancelled' : EVENT_TYPE_LABEL[e.event_type], onClick: () => setViewing(e),
+          title: e.cancelled ? 'Canceled' : EVENT_TYPE_LABEL[e.event_type], onClick: () => setViewing(e),
         });
       }
     }
@@ -116,7 +116,7 @@ export default function CalendarPage() {
           footer={<>{isTravel(me) && <button className="btn btn-primary" onClick={() => { setEditing(viewing); setViewing(null); }}>Edit</button>}
             <button className="btn btn-ghost" onClick={() => setViewing(null)}>Close</button></>}>
           <dl className="details">
-            <dt>Type</dt><dd>{EVENT_TYPE_LABEL[viewing.event_type]}{viewing.cancelled && ' (cancelled)'}</dd>
+            <dt>Type</dt><dd>{EVENT_TYPE_LABEL[viewing.event_type]}{viewing.cancelled && ' (canceled)'}</dd>
             <dt>When</dt><dd>{viewing.all_day ? viewing.starts_at.slice(0, 10) : formatDateTime(viewing.starts_at)}{viewing.ends_at && ` – ${viewing.all_day ? viewing.ends_at.slice(0, 10) : formatDateTime(viewing.ends_at)}`}</dd>
             <dt>For</dt><dd>{viewing.team_id ? teamOf(viewing.team_id)?.name : 'Everyone'}</dd>
             {viewing.location && <><dt>Where</dt><dd>{viewing.location}</dd></>}
@@ -190,7 +190,7 @@ function EventModal({ event, onClose }: { event?: CalEvent; onClose: () => void 
     <Modal title={event ? 'Edit event' : 'Add event'} onClose={onClose} wide
       footer={<>
         {event && <ConfirmButton label="Delete" confirmLabel="Delete event" onConfirm={remove} />}
-        {event && <button className="btn btn-ghost" onClick={() => void setCancelled(!event.cancelled)}>{event.cancelled ? 'Restore' : 'Mark cancelled'}</button>}
+        {event && <button className="btn btn-ghost" onClick={() => void setCancelled(!event.cancelled)}>{event.cancelled ? 'Restore' : 'Mark canceled'}</button>}
         <span className="spacer" />
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
         <button className="btn btn-primary" form="event-form" disabled={busy}>Save</button>

@@ -128,10 +128,10 @@ The first owed Friday is December 4, 2026. Weeks that closed before these rules 
 - Submitting that week’s expenses, or submitting a no-expenses declaration, unlocks immediately. A draft does not. One submitted form finishes the week for the reminder and the lock. Another draft in that week does not reopen the lock.
 - Support or an admin records first approval. Mike records final approval through the `final_approver` role. Holding admin or support does not grant final approval. Unlocking is not approval.
 - A submitted form and its receipts cannot be edited or deleted. Returning a form for correction does not reopen it. Additional expenses, including expenses in the same week, are a separate form. Each form still needs a stored receipt on every personal line. A no-expenses declaration cannot include a personal line or a receipt.
+- A new receipt is a PDF, JPG, JPEG, or PNG file of 10 MB or less. The website, the phone app, and the server each check the size and the file signature. Renaming a file does not change its type. Receipts already stored stay available.
 
 ### Unresolved expense questions
 
-- Receipt size and type limits.
 - Travel-manager reimbursement first approval remains provisional. Support commission first approval remains provisional.
 
 ## Awaiting Tuesday confirmation

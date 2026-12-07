@@ -5,7 +5,7 @@ import { useData } from '../lib/data';
 import { formatDateTime, formatRange, overlaps, todayIso } from '../lib/dates';
 import { reportError, toast } from '../lib/errors';
 import { supabase } from '../lib/supabase';
-import { TimeOff, TimeOffStatus } from '../lib/types';
+import { TIME_OFF_LABEL, TimeOff, TimeOffStatus } from '../lib/types';
 
 const TONE: Record<TimeOffStatus, 'green' | 'red' | 'amber' | 'grey'> = { approved: 'green', denied: 'red', pending: 'amber', cancelled: 'grey' };
 
@@ -21,7 +21,11 @@ export default function TimeOffPage() {
   const today = todayIso();
 
   const loadReasons = useCallback(async () => {
-    const { data } = await supabase.from('time_off_reasons').select('*');
+    const { data, error } = await supabase.from('time_off_reasons').select('*');
+    if (error) {
+      void reportError('time_off/reasons', error, 'Time off reasons could not be loaded.');
+      return;
+    }
     setReasons(Object.fromEntries((data ?? []).map((r: { time_off_id: string; reason: string }) => [r.time_off_id, r.reason])));
   }, []);
   useEffect(() => { void loadReasons(); }, [loadReasons, timeOff]);
@@ -83,10 +87,10 @@ export default function TimeOffPage() {
         }} saveReason={saveReason} /> : (
           <>
             <div>
-              <strong>{personName(t.person_id)}</strong> — {formatRange(t.start_date, t.end_date)} <Badge tone={TONE[t.status]}>{t.status}</Badge>
+              <strong>{personName(t.person_id)}</strong> — {formatRange(t.start_date, t.end_date)} <Badge tone={TONE[t.status]}>{TIME_OFF_LABEL[t.status]}</Badge>
               {reasons[t.id] && <div className="small">Reason: {reasons[t.id]}</div>}
               {clash.length > 0 && <div className="small warn-text">Overlaps trip: {clash.map((c) => `${c.city} (${formatRange(c.start_date, c.end_date)})`).join(', ')}</div>}
-              <div className="small muted">Requested {formatDateTime(t.created_at)}{t.decided_by ? ` · ${t.status} by ${personName(t.decided_by)}` : ''}</div>
+              <div className="small muted">Requested {formatDateTime(t.created_at)}{t.decided_by ? ` · ${TIME_OFF_LABEL[t.status]} by ${personName(t.decided_by)}` : ''}</div>
             </div>
             <div className="actions">
               {admin && t.status === 'pending' && <>

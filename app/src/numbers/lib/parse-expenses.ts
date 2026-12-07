@@ -1,8 +1,8 @@
 export const EXPENSE_RULES =
-  'A reimbursement is on time when it is submitted by Friday 5:00 PM America/Chicago. A later submission is late and is still accepted. Friday’s civil date is not a reminder day. A reminder begins five days after that Friday when the week still has no submitted form. Access locks twelve days after that Friday. The first owed Friday is December 4, 2026. Submitting expenses, or declaring no expenses, unlocks immediately. A submitted form and its receipts cannot be edited. Additional expenses, including expenses in the same week, go on a separate form. Unlocking does not approve a reimbursement. Support or an admin gives first approval. Mike gives final approval. Every expense line needs a stored receipt. A no-expenses declaration cannot include a receipt.';
+  'A reimbursement is on time when it is submitted by Friday 5:00 PM America/Chicago. A later submission is late and is still accepted. Friday’s civil date is not a reminder day. A reminder begins five days after that Friday when the week still has no submitted form. Access locks twelve days after that Friday. The first owed Friday is December 4, 2026. Submitting expenses, or declaring no expenses, unlocks immediately. A submitted form and its receipts cannot be edited. Additional expenses, including expenses in the same week, go on a separate form. Unlocking does not approve a reimbursement. Support or an admin gives first approval. Mike gives final approval. Every expense line needs a stored receipt. A receipt is a PDF, JPG, or PNG file of 10 MB or less. Renaming a file does not change its type. A no-expenses declaration cannot include a receipt.';
 
 export const EXPENSE_UNRESOLVED_RULES =
-  'Receipt size and type limits are not set. Travel-manager reimbursement first approval remains a provisional grant. Support commission first approval remains provisional.';
+  'Travel-manager reimbursement first approval remains a provisional grant. Support commission first approval remains provisional.';
 
 export type ExpenseDeclaration = 'lines' | 'none';
 export type ExpenseStatus = 'draft' | 'submitted' | 'first_approved' | 'final_approved';

@@ -304,17 +304,20 @@ try {
     await expect(page.getByText('Authorized follow-up', { exact: true })).toBeVisible();
   });
 
-  await scenario('A missing manifest credential does not show a fabricated report', async page => {
+  await scenario('A missing saved report does not show a fabricated report', async page => {
     await page.goto(`${origin}/numbers/reports`);
-    await expect(page.getByText('The Google manifest credential is not configured on the server yet.', { exact: true })).toBeVisible();
+    await expect(page.getByText('The saved report could not be shown.', { exact: true })).toBeVisible();
+    await expect(page.getByText(/\$\d/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Sync manifest', exact: true }).click();
+    await expect(page.getByText('The manifest sync did not finish. The last saved report is unchanged.', { exact: true })).toBeVisible();
     await expect(page.getByText(/\$\d/)).toHaveCount(0);
   });
 
   await scenario('Admin commission preparation stays unfinished and separate from final approval', async page => {
     await page.goto(`${origin}/numbers/pay`);
     await expect(page.getByText('Commission preparation', { exact: true })).toBeVisible();
-    await expect(page.getByText('First approval of pay and reimbursements is not available yet. Admin approval cannot finalize them.', { exact: true })).toBeVisible();
-    await expect(page.getByText('Final approval of pay and reimbursements is not available yet. Final approval stays a separate role from admin.', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Commission first approval is not on this screen yet. Reimbursement first approval is on Expenses. Neither one is final approval.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Commission final approval is not on this screen yet. Reimbursement final approval is on Expenses. Final approval stays separate from admin.', { exact: true })).toHaveCount(0);
     await page.goto(`${origin}/numbers/employees`);
     await expect(page.getByText(/Private/).first()).toBeVisible();
   });

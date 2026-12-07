@@ -62,10 +62,10 @@ export const payPreparationNote =
   'This review shows the commission calculation. Eligible for approval is not approved pay.';
 
 export const payFirstApprovalPlaceholder =
-  'First approval of pay and reimbursements is not available yet. Admin approval cannot finalize them.';
+  'Commission first approval is not on this screen yet. Reimbursement first approval is on Expenses. Neither one is final approval.';
 
 export const payFinalApprovalPlaceholder =
-  'Final approval of pay and reimbursements is not available yet. Final approval stays a separate role from admin.';
+  'Commission final approval is not on this screen yet. Reimbursement final approval is on Expenses. Final approval stays separate from admin.';
 
 export const expenseSubmissionPlaceholder =
   'Submitting expenses is not available yet. You will be able to submit your own expenses or declare that you have none.';
