@@ -67,7 +67,6 @@ export function useExpensePdfChannel(
   const boundsRef = useRef(bounds);
   const queued = useRef<string[]>([]);
   const waiters = useRef(new Map<string, Waiter>());
-  boundsRef.current = bounds;
 
   const post = useCallback((message: ViewerCommand) => {
     postRef.current(message);
@@ -83,6 +82,10 @@ export function useExpensePdfChannel(
       weekEnd: boundsRef.current?.weekEnd ?? '',
     });
   }, [post]);
+
+  useEffect(() => {
+    boundsRef.current = bounds;
+  }, [bounds]);
 
   useEffect(() => {
     bytesRef.current = bytes;

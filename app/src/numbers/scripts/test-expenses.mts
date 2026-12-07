@@ -4,9 +4,12 @@ import fs from 'node:fs';
 import {
   chicagoCivilDate,
   expenseComplianceFor,
+  expenseEditorWeek,
   expenseWeekStanding,
+  filingStatusByWeek,
   oldestOpenExpenseWeek,
   owedExpenseFridays,
+  weeksOpenForAnotherForm,
   reportingWeekContaining,
   shiftReportingWeek,
 } from '../lib/expense-week.ts';
@@ -67,9 +70,12 @@ assert.equal(EXPENSE_RULES.includes('five days'), true);
 assert.equal(EXPENSE_RULES.includes('twelve days'), true);
 assert.equal(EXPENSE_RULES.includes('stored receipt'), true);
 assert.equal(EXPENSE_RULES.includes('cannot include a receipt'), true);
-assert.equal(EXPENSE_RULES.includes('first approval and then final approval'), true);
-assert.equal(EXPENSE_UNRESOLVED_RULES.includes('exact time of day on Friday'), true);
-assert.equal(EXPENSE_UNRESOLVED_RULES.includes('changed or deleted'), true);
+assert.equal(EXPENSE_RULES.includes('Friday 5:00 PM'), true);
+assert.equal(EXPENSE_RULES.includes('cannot be edited'), true);
+assert.equal(EXPENSE_RULES.includes('Mike gives final approval'), true);
+assert.equal(EXPENSE_UNRESOLVED_RULES.includes('exact time of day on Friday'), false);
+assert.equal(EXPENSE_UNRESOLVED_RULES.includes('changed or deleted'), false);
+assert.equal(EXPENSE_UNRESOLVED_RULES.includes('Receipt size'), true);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('Access stays unlocked'), false);
 assert.equal(EXPENSE_UNRESOLVED_RULES.includes('whether a receipt is required'), false);
 
@@ -100,6 +106,23 @@ assert.deepEqual(oldestOpenExpenseWeek({}, '2026-12-04'), friday);
 assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'draft' }, '2026-12-04'), friday);
 assert.equal(oldestOpenExpenseWeek({ '2026-12-04': 'submitted' }, '2026-12-04'), null);
 assert.equal(oldestOpenExpenseWeek({ '2026-12-04': 'final_approved' }, '2026-12-04'), null);
+assert.equal(filingStatusByWeek([
+  { weekEnd: '2026-12-04', status: 'submitted' },
+  { weekEnd: '2026-12-04', status: 'draft' },
+])['2026-12-04'], 'submitted');
+assert.equal(oldestOpenExpenseWeek(filingStatusByWeek([
+  { weekEnd: '2026-12-04', status: 'submitted' },
+  { weekEnd: '2026-12-04', status: 'draft' },
+]), '2026-12-07'), null);
+assert.deepEqual(weeksOpenForAnotherForm([
+  { weekStart: '2026-11-28', weekEnd: '2026-12-04', status: 'submitted' },
+], '2026-12-07'), [{ weekStart: '2026-11-28', weekEnd: '2026-12-04' }]);
+assert.deepEqual(weeksOpenForAnotherForm([
+  { weekStart: '2026-11-28', weekEnd: '2026-12-04', status: 'draft' },
+], '2026-12-07'), []);
+assert.deepEqual(expenseEditorWeek([
+  { weekStart: '2026-11-28', weekEnd: '2026-12-04', status: 'submitted' },
+], '2026-12-07', '2026-11-28'), { weekStart: '2026-11-28', weekEnd: '2026-12-04' });
 assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'draft' }, '2026-12-11'), friday);
 assert.deepEqual(oldestOpenExpenseWeek({ '2026-12-04': 'submitted' }, '2026-12-11'), { weekStart: '2026-12-05', weekEnd: '2026-12-11' });
 assert.equal(expenseWeekStanding('2026-11-27', '2026-12-16', 'missing').locked, false);
@@ -165,6 +188,9 @@ assert.equal(
   expenseSubmissionStatusText({ status: 'final_approved', declaration: 'lines', lines: [{ payer: 'company' }] as never }),
   'Final approval recorded. Company-paid lines stay company-paid and are not a reimbursement.',
 );
+assert.equal(submission.onTime, null);
+assert.equal(expenseSubmissionStatusText({ ...submission, onTime: false }).includes('Filed after Friday 5:00 PM Central.'), true);
+assert.equal(expenseSubmissionStatusText({ ...submission, onTime: true }).includes('Filed by Friday 5:00 PM Central.'), true);
 assert.equal(submission.status, 'submitted');
 assert.equal(submission.contractorName, 'Test Rep');
 assert.equal(submission.signature, 'Test Rep');
@@ -219,7 +245,18 @@ assert.equal(deadlineMigration.includes('v_days >= 5'), true);
 assert.equal(deadlineMigration.includes('v_days >= 12'), true);
 assert.equal(/create table public\.\w*(lock|reminder)/i.test(deadlineMigration), false);
 assert.equal(deadlineMigration.includes('17:00'), false);
+const rulesMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261207160000_expense_reimbursement_rules.sql', import.meta.url), 'utf8');
+assert.equal(rulesMigration.includes("time '17:00'"), true);
+assert.equal(rulesMigration.includes('drop constraint expense_submissions_one_week'), true);
+assert.equal(rulesMigration.includes('expense_submissions_one_draft'), true);
+assert.equal(rulesMigration.includes('a submitted reimbursement cannot be edited'), true);
+assert.equal(rulesMigration.includes("permission = 'expense.first_approve'"), true);
+assert.equal(rulesMigration.includes('v_days >= 5'), false);
+assert.equal(rulesMigration.includes('v_days >= 12'), false);
 assert.equal(page.includes('exact time of day'), false);
+assert.equal(page.includes('File another reimbursement'), true);
+assert.equal(page.includes('Friday 5:00 PM'), true);
+assert.equal(page.includes('Return for correction'), false);
 assert.equal(page.includes('First approval'), true);
 assert.equal(page.includes('Final approval'), true);
 assert.equal(app.includes('path="expenses"'), true);
@@ -241,6 +278,9 @@ assert.equal(expenseHome.includes('{EXPENSE_RULES}'), true);
 assert.equal(expenseHome.includes('Access locked'), true);
 assert.equal(expenseHome.includes('Save draft'), true);
 assert.equal(expenseHome.includes('>Submit<') || expenseHome.includes('title="Submit"'), true);
+assert.equal(expenseHome.includes('File another reimbursement'), true);
+assert.equal(expenseHome.includes('Friday 5:00 PM'), true);
+assert.equal(expenseHome.includes('Return for correction'), false);
 assert.equal(expenseHome.includes('First approval'), true);
 assert.equal(expenseHome.includes('Final approval'), true);
 assert.equal(expenseHome.includes('crypto.randomUUID'), false);

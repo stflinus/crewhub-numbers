@@ -1,3 +1,4 @@
+import { commissionPaymentTiming, commissionPeriodExplanation } from './commission-cutoff';
 import type { PotentialCommission } from './parse-commission';
 
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
@@ -52,7 +53,34 @@ function assignedWeek(row: PotentialCommission): { weekStart: string; weekEnd: s
   return { weekStart: row.weekStart, weekEnd: row.weekEnd };
 }
 
-export function potentialWeekGroups(rows: readonly PotentialCommission[]): PotentialWeekGroup[] {
+export type WeekPayment = {
+  status: string;
+  paidAt: string | null;
+};
+
+function periodTiming(row: PotentialCommission, payments: ReadonlyMap<string, WeekPayment> | undefined) {
+  if (payments === undefined) {
+    return null;
+  }
+  const payment = payments.get(row.dealId);
+  return commissionPaymentTiming({
+    weekEnd: row.weekEnd,
+    paidAt: payment?.status === 'paid_in_full' && payment.paidAt ? new Date(payment.paidAt) : null,
+  });
+}
+
+function countsInPeriod(row: PotentialCommission, payments: ReadonlyMap<string, WeekPayment> | undefined): boolean {
+  if (row.ownShareCents === null) {
+    return false;
+  }
+  const timing = periodTiming(row, payments);
+  return timing === null || timing === 'in_period';
+}
+
+export function potentialWeekGroups(
+  rows: readonly PotentialCommission[],
+  payments?: ReadonlyMap<string, WeekPayment>,
+): PotentialWeekGroup[] {
   const assigned = new Map<string, PotentialCommission[]>();
   const unassigned: PotentialCommission[] = [];
   for (const row of rows) {
@@ -74,7 +102,7 @@ export function potentialWeekGroups(rows: readonly PotentialCommission[]): Poten
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([key, weekRows]) => {
       const week = assignedWeek(weekRows[0]);
-      const included = weekRows.filter((row) => row.ownShareCents !== null);
+      const included = weekRows.filter((row) => countsInPeriod(row, payments));
       return {
         key,
         assigned: true,
@@ -85,14 +113,17 @@ export function potentialWeekGroups(rows: readonly PotentialCommission[]): Poten
             : included.reduce((sum, row) => sum + (row.ownShareCents ?? 0), 0),
         approved: false,
         excluded: weekRows
-          .filter((row) => row.ownShareCents === null)
-          .map((row) => ({
-            dealId: row.dealId,
-            bookingId: row.bookingId,
-            showName: row.showName,
-            explanation: row.explanation,
-            reason: 'unavailable' as const,
-          })),
+          .filter((row) => !countsInPeriod(row, payments))
+          .map((row) => {
+            const timing = periodTiming(row, payments);
+            return {
+              dealId: row.dealId,
+              bookingId: row.bookingId,
+              showName: row.showName,
+              explanation: timing && timing !== 'in_period' ? commissionPeriodExplanation(timing) : row.explanation,
+              reason: 'unavailable' as const,
+            };
+          }),
         rows: weekRows,
       };
     });

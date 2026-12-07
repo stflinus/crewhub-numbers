@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { payPreparationNote } from '../lib/access';
+import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { loadManifestPotential } from '../lib/load-manifest-potential';
 import { loadManifestPreview } from '../lib/load-manifest-preview';
 import { formatCommissionCents, formatCommissionRate } from '../lib/parse-commission';
@@ -11,6 +12,7 @@ import {
   namePotentialTotals,
   writtenManifestDeals,
   type PayRecordLine,
+  type PeriodPayment,
 } from '../lib/pay-record-preview';
 import { formatPotentialWeek } from '../lib/potential-weeks';
 import { setManifestPayInputs } from '../lib/set-manifest-pay-inputs';
@@ -138,6 +140,8 @@ export function CommissionReviewList() {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [payments, setPayments] = useState<PeriodPayment[]>([]);
+  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
 
   function applyRecords(records: PayRecordLine[], notice: string) {
     const next: Record<string, Draft> = {};
@@ -151,7 +155,7 @@ export function CommissionReviewList() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadManifestPreview(), loadManifestPotential()]).then(([preview, stored]) => {
+    void Promise.all([loadManifestPreview(), loadManifestPotential(), loadPaymentConfirmations()]).then(([preview, stored, confirmations]) => {
       if (cancelled) {
         return;
       }
@@ -167,6 +171,22 @@ export function CommissionReviewList() {
       }
       const deals = writtenManifestDeals(preview.preview.shows);
       const quotes = stored.state === 'ready' ? stored.rows : [];
+      if (confirmations.state === 'ready') {
+        setPayments(confirmations.rows.map((row) => ({
+          sheetId: row.sheetId,
+          bookingId: row.bookingId,
+          status: row.status,
+          paidAt: row.paidAt,
+        })));
+        setPaymentMessage(null);
+      } else {
+        setPayments([]);
+        setPaymentMessage(
+          confirmations.kind === 'network'
+            ? 'Payment confirmations could not be loaded. Commission period totals leave out every contract until they load.'
+            : 'Payment confirmations are unavailable. Commission period totals leave out every contract until they load.',
+        );
+      }
       applyRecords(
         buildPayRecords(deals, quotes, stored.state === 'ready'),
         stored.state === 'error'
@@ -246,7 +266,11 @@ export function CommissionReviewList() {
       <Text style={styles.detail}>
         Written deals are the verified manifest shows. A salesman name is not an account, and a report sale is not pay eligibility.
       </Text>
-      {namePotentialTotals(state.records).map((total) => (
+      <Text style={styles.detail}>
+        A contract counts in this period only when it is marked Paid in Full by Friday 5:00 PM Central. A later mark stays out of that period and is not assigned to a later period.
+      </Text>
+      {paymentMessage ? <Text style={styles.detail}>{paymentMessage}</Text> : null}
+      {namePotentialTotals(state.records, payments).map((total) => (
         <View key={total.key} style={styles.deal}>
           <Text style={styles.show}>{total.name}</Text>
           <Text style={styles.detail}>{total.label}</Text>

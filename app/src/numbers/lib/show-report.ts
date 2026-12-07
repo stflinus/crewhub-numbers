@@ -1,5 +1,6 @@
 import type { TabCoverage } from '../supabase/functions/_shared/manifest-source';
 import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet';
+import { commissionPaymentTiming, commissionWeek } from './commission-cutoff';
 
 export type Rational = { n: number; d: number };
 
@@ -13,6 +14,12 @@ export type MetricGroup = {
   popDeals: Rational;
   nqDeals: Rational;
   sales: Rational;
+  paidDeals: Rational;
+  paidSales: Rational;
+  lateDeals: Rational;
+  lateSales: Rational;
+  untimedPaidDeals: Rational;
+  untimedPaidSales: Rational;
 };
 
 export type UnavailableMetric = {
@@ -27,15 +34,11 @@ export const unavailableReportMetrics: readonly UnavailableMetric[] = [
   },
   {
     name: 'Pending count',
-    needs: 'An office Pending status. This demo counts every valid written deal as paid.',
+    needs: 'A separate pending count. Written deals stay written sales. Confirmed paid sales are counted separately from Paid in Full status.',
   },
   {
     name: 'Amount collected',
-    needs: 'Money collected. AMOUNT is the sale price.',
-  },
-  {
-    name: 'Late payment',
-    needs: 'A late-payment flag. The manifest does not have one.',
+    needs: 'Money collected. AMOUNT is the sale price. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.',
   },
   {
     name: 'Deed, loan, and PAC',
@@ -44,10 +47,6 @@ export const unavailableReportMetrics: readonly UnavailableMetric[] = [
   {
     name: 'Payment method',
     needs: 'A payment method. The manifest does not have one.',
-  },
-  {
-    name: 'Presenter and director totals',
-    needs: 'Presenter and director columns. The salesman cell is the rep.',
   },
 ];
 
@@ -75,6 +74,27 @@ export type ShowTaggedRecord = ManifestRecord & {
 
 export type ShowSelection = 'combined' | 'ytd' | number;
 
+export type ShowHeaderAssignment = {
+  spreadsheetId: string;
+  sheetId: number;
+  presenterName: string | null;
+  directorName: string | null;
+  headerNote: string | null;
+  headerInspected: boolean;
+};
+
+export const CONFIRMED_PAID_NOTE =
+  'Confirmed paid sales are the full sale price of each Paid in Full contract, counted once. Written sales stay separate. Late payments and payments with no confirmation time are already included in confirmed paid sales and are not a second total. They are not assigned to another commission period. A paid contract stays on its original seminar.';
+
+export type ReportPayment = {
+  spreadsheetId: string;
+  sheetId: number;
+  bookingId: string;
+  status: 'pending' | 'paid_in_full' | 'canceled';
+  saleCents: number;
+  paidAt: string | null;
+};
+
 export type MissingShow = {
   tab: string;
   sheetId: number;
@@ -93,6 +113,12 @@ export type ShowReport = {
     nqTours: number;
     allocatedSalesCents: number;
     unallocatedSalesCents: number;
+    paidDeals: number;
+    paidSalesCents: number;
+    lateDeals: number;
+    lateSalesCents: number;
+    untimedPaidDeals: number;
+    untimedPaidSalesCents: number;
   };
   selected: MetricGroup;
   reps: RepCredit[];
@@ -258,8 +284,32 @@ function emptyGroup(): MetricGroup {
     popDeals: integer,
     nqDeals: integer,
     sales: integer,
+    paidDeals: integer,
+    paidSales: integer,
+    lateDeals: integer,
+    lateSales: integer,
+    untimedPaidDeals: integer,
+    untimedPaidSales: integer,
   };
 }
+
+type PaidCredit = {
+  paidDeals: Rational;
+  paidSales: Rational;
+  lateDeals: Rational;
+  lateSales: Rational;
+  untimedPaidDeals: Rational;
+  untimedPaidSales: Rational;
+};
+
+const noPaid: PaidCredit = {
+  paidDeals: integer,
+  paidSales: integer,
+  lateDeals: integer,
+  lateSales: integer,
+  untimedPaidDeals: integer,
+  untimedPaidSales: integer,
+};
 
 function addMetric(
   group: MetricGroup,
@@ -267,6 +317,7 @@ function addMetric(
   tours: Rational,
   deals: Rational,
   sales: Rational,
+  paid: PaidCredit = noPaid,
 ): MetricGroup {
   const next: MetricGroup = {
     tours: addRational(group.tours, tours),
@@ -278,6 +329,12 @@ function addMetric(
     popDeals: group.popDeals,
     nqDeals: group.nqDeals,
     sales: addRational(group.sales, sales),
+    paidDeals: addRational(group.paidDeals, paid.paidDeals),
+    paidSales: addRational(group.paidSales, paid.paidSales),
+    lateDeals: addRational(group.lateDeals, paid.lateDeals),
+    lateSales: addRational(group.lateSales, paid.lateSales),
+    untimedPaidDeals: addRational(group.untimedPaidDeals, paid.untimedPaidDeals),
+    untimedPaidSales: addRational(group.untimedPaidSales, paid.untimedPaidSales),
   };
   if (showCode === 'YES') {
     next.yesTours = addRational(group.yesTours, tours);
@@ -367,10 +424,16 @@ export function buildCallCenterReport(input: {
   spreadsheetId?: string;
   asOf?: string;
   team?: string | null;
+  presenter?: string | null;
+  director?: string | null;
+  headers?: readonly ShowHeaderAssignment[];
 }): { teamNames: string[]; selected: CallCenterMetrics; includedShows: string[] } {
   const selection = input.showSelection ?? 'ytd';
   const asOf = input.asOf ?? '2026-11-29';
-  const included = input.records.filter((record) => includeRecord(record, selection, asOf, input.spreadsheetId));
+  const headers = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
+  const included = input.records.filter((record) =>
+    includeRecord(record, selection, asOf, input.spreadsheetId, headers, input.presenter ?? null, input.director ?? null),
+  );
   const names = new Set<string>();
   const showNames = new Set<string>();
   const selected: CallCenterMetrics = { confirmed: 0, shown: 0, yes: 0, pop: 0, nq: 0, purchases: 0 };
@@ -422,12 +485,52 @@ export function teamLeadName(cell: unknown): { name: string | null; problem: 'mi
   return { name: parsed.tokens[0] ?? null, problem: null };
 }
 
+function headerKey(spreadsheetId: string | undefined, sheetId: number | undefined): string {
+  if (sheetId === undefined) {
+    return '';
+  }
+  return spreadsheetId ? `${spreadsheetId}:${sheetId}` : String(sheetId);
+}
+
+function headerFor(
+  record: ShowTaggedRecord,
+  headers: ReadonlyMap<string, ShowHeaderAssignment>,
+): ShowHeaderAssignment | undefined {
+  return headers.get(headerKey(record.spreadsheetId, record.sheetId));
+}
+
+function matchesRoleFilter(
+  header: ShowHeaderAssignment | undefined,
+  presenter: string | null,
+  director: string | null,
+): boolean {
+  if (presenter === null && director === null) {
+    return true;
+  }
+  if (!header) {
+    return false;
+  }
+  if (presenter !== null && header.presenterName !== presenter) {
+    return false;
+  }
+  if (director !== null && header.directorName !== director) {
+    return false;
+  }
+  return true;
+}
+
 function includeRecord(
   record: ShowTaggedRecord,
   selection: ShowSelection,
   asOf: string,
-  spreadsheetId?: string,
+  spreadsheetId: string | undefined,
+  headers: ReadonlyMap<string, ShowHeaderAssignment>,
+  presenter: string | null,
+  director: string | null,
 ): boolean {
+  if (!matchesRoleFilter(headerFor(record, headers), presenter, director)) {
+    return false;
+  }
   if (selection === 'combined') {
     return true;
   }
@@ -488,6 +591,10 @@ export function buildShowReport(input: {
   outsideColumnRows: readonly number[];
   coverage: TabCoverage | null;
   coverages?: readonly { showName: string; coverage: TabCoverage | null }[];
+  presenter?: string | null;
+  director?: string | null;
+  headers?: readonly ShowHeaderAssignment[];
+  payments?: readonly ReportPayment[];
 }): ShowReport {
   const teamsByName = new Map<string, ConfirmedRoadTeam>();
   for (const mapping of input.mappings) {
@@ -535,13 +642,45 @@ export function buildShowReport(input: {
   const exceptions: ReportException[] = [];
   const selection = input.showSelection ?? 'combined';
   const asOf = input.asOf ?? '2026-11-29';
-  const included = input.records.filter((record) => includeRecord(record, selection, asOf, input.spreadsheetId));
+  const headerMap = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
+  const presenter = input.presenter ?? null;
+  const director = input.director ?? null;
+  const included = input.records.filter((record) => includeRecord(record, selection, asOf, input.spreadsheetId, headerMap, presenter, director));
   const includedShows = [
     ...new Set(included.map((record) => record.showName).filter((name): name is string => typeof name === 'string' && name !== '')),
   ].sort((left, right) => left.localeCompare(right));
+  const notedHeaders = new Set<string>();
+  for (const record of included) {
+    const key = headerKey(record.spreadsheetId, record.sheetId);
+    if (notedHeaders.has(key)) {
+      continue;
+    }
+    notedHeaders.add(key);
+    const header = headerFor(record, headerMap);
+    if (header?.headerNote) {
+      exceptions.push({
+        sourceRow: 0,
+        bookingId: '',
+        sheetId: record.sheetId,
+        reason: header.headerNote,
+        salesCents: 0,
+      });
+    } else if (input.headers && (!header || !header.headerInspected)) {
+      exceptions.push({
+        sourceRow: 0,
+        bookingId: '',
+        sheetId: record.sheetId,
+        reason: 'Presenter and director were not in this saved report. Sync the manifest to read the header.',
+        salesCents: 0,
+      });
+    }
+  }
   if (selection === 'ytd') {
     const undated = new Set<string>();
     for (const record of input.records) {
+      if (!matchesRoleFilter(headerFor(record, headerMap), presenter, director)) {
+        continue;
+      }
       if (typeof record.showStart !== 'string') {
         undated.add(record.showName && record.showName !== '' ? record.showName : 'A loaded show');
       }
@@ -610,7 +749,36 @@ export function buildShowReport(input: {
   let popTours = 0;
   let nqTours = 0;
   let allocatedSalesCents = 0;
+  let paidDeals = 0;
+  let paidSalesCents = 0;
+  let lateDeals = 0;
+  let lateSalesCents = 0;
+  let untimedPaidDeals = 0;
+  let untimedPaidSalesCents = 0;
   let selected = emptyGroup();
+  const paymentsByBooking = new Map<string, ReportPayment>();
+  const conflictingPayments = new Set<string>();
+  for (const payment of input.payments ?? []) {
+    const key = `${payment.spreadsheetId}:${payment.sheetId}:${payment.bookingId}`;
+    const existing = paymentsByBooking.get(key);
+    if (!existing) {
+      paymentsByBooking.set(key, payment);
+      continue;
+    }
+    if (existing.status !== payment.status || existing.saleCents !== payment.saleCents || existing.paidAt !== payment.paidAt) {
+      conflictingPayments.add(key);
+    }
+  }
+  for (const key of conflictingPayments) {
+    paymentsByBooking.delete(key);
+    exceptions.push({
+      sourceRow: 0,
+      bookingId: key.slice(key.lastIndexOf(':') + 1),
+      reason: 'More than one payment confirmation was returned for this booking. It was not counted.',
+      salesCents: 0,
+    });
+  }
+  const countedPayments = new Set<string>();
 
   const ensureRep = (name: string): RepCredit => {
     const existing = repTotals.get(name);
@@ -656,6 +824,56 @@ export function buildShowReport(input: {
     } else {
       nqTours += 1;
     }
+    const paymentKey = `${record.spreadsheetId ?? ''}:${record.sheetId ?? ''}:${record.bookingId}`;
+    const payment = conflictingPayments.has(paymentKey) ? undefined : paymentsByBooking.get(paymentKey);
+    let rowPaid: { cents: number; late: boolean; untimed: boolean } | null = null;
+    if (payment && payment.status === 'paid_in_full' && !countedPayments.has(paymentKey)) {
+      countedPayments.add(paymentKey);
+      const week = commissionWeek(record.showStart, record.showEnd);
+      const timing = commissionPaymentTiming({
+        weekEnd: week?.weekEnd ?? null,
+        paidAt: payment.paidAt ? new Date(payment.paidAt) : null,
+      });
+      rowPaid = {
+        cents: payment.saleCents,
+        late: timing === 'late',
+        untimed: timing !== 'in_period' && timing !== 'late',
+      };
+      paidDeals += 1;
+      paidSalesCents += payment.saleCents;
+      if (rowPaid.late) {
+        lateDeals += 1;
+        lateSalesCents += payment.saleCents;
+      }
+      if (rowPaid.untimed) {
+        untimedPaidDeals += 1;
+        untimedPaidSalesCents += payment.saleCents;
+      }
+      if (deal && price !== payment.saleCents) {
+        exceptions.push({
+          sourceRow: record.sourceRow,
+          bookingId: record.bookingId,
+          sheetId: record.sheetId,
+          reason: 'The confirmed paid sale price differs from the written sale price. The two amounts stay separate and are not added together.',
+          salesCents: 0,
+        });
+      }
+    }
+    const paidForShare = (share: number): PaidCredit => {
+      if (!rowPaid) {
+        return noPaid;
+      }
+      const dealShare = reduceRational(1, share);
+      const saleShare = reduceRational(rowPaid.cents, share);
+      return {
+        paidDeals: dealShare,
+        paidSales: saleShare,
+        lateDeals: rowPaid.late ? dealShare : integer,
+        lateSales: rowPaid.late ? saleShare : integer,
+        untimedPaidDeals: rowPaid.untimed ? dealShare : integer,
+        untimedPaidSales: rowPaid.untimed ? saleShare : integer,
+      };
+    };
 
     const creditedToLead = parsed.problem === 'blank' && lead.name !== null;
     const allocated = (parsed.problem === null && parsed.tokens.length > 0) || creditedToLead;
@@ -709,11 +927,11 @@ export function buildShowReport(input: {
         const saleShare = reduceRational(sales, share);
         if (repAllowed(name, null, input.teamId, teamsByKey)) {
           const credit = ensureRep(key);
-          const next = addMetric(credit, showCode, tourShare, dealShare, saleShare);
+          const next = addMetric(credit, showCode, tourShare, dealShare, saleShare, paidForShare(share));
           Object.assign(credit, next, { name: key });
         }
         if ((input.rep !== null || input.teamId !== null) && repAllowed(name, input.rep, input.teamId, teamsByKey)) {
-          selected = addMetric(selected, showCode, tourShare, dealShare, saleShare);
+          selected = addMetric(selected, showCode, tourShare, dealShare, saleShare, paidForShare(share));
         }
       }
       if (input.rep === null && input.teamId === null) {
@@ -722,7 +940,7 @@ export function buildShowReport(input: {
             const tourShare = reduceRational(1, share);
             const dealShare = deal ? tourShare : integer;
             const saleShare = reduceRational(sales, share);
-            selected = addMetric(selected, showCode, tourShare, dealShare, saleShare);
+            selected = addMetric(selected, showCode, tourShare, dealShare, saleShare, paidForShare(share));
           }
         } else {
           selected = addMetric(
@@ -731,14 +949,39 @@ export function buildShowReport(input: {
             reduceRational(1, 1),
             deal ? reduceRational(1, 1) : integer,
             reduceRational(sales, 1),
+            paidForShare(1),
           );
         }
       }
     }
 
     if (!allocated && input.rep === null && input.teamId === null) {
-      selected = addMetric(selected, showCode, reduceRational(1, 1), deal ? reduceRational(1, 1) : integer, reduceRational(sales, 1));
+      selected = addMetric(
+        selected,
+        showCode,
+        reduceRational(1, 1),
+        deal ? reduceRational(1, 1) : integer,
+        reduceRational(sales, 1),
+        paidForShare(1),
+      );
     }
+  }
+  const includedSheetKeys = new Set(included.map((record) => headerKey(record.spreadsheetId, record.sheetId)));
+  for (const [key, payment] of paymentsByBooking) {
+    if (payment.status !== 'paid_in_full' || countedPayments.has(key) || conflictingPayments.has(key)) {
+      continue;
+    }
+    const sheetKey = headerKey(payment.spreadsheetId, payment.sheetId);
+    if (!includedSheetKeys.has(sheetKey)) {
+      continue;
+    }
+    exceptions.push({
+      sourceRow: 0,
+      bookingId: payment.bookingId,
+      sheetId: payment.sheetId,
+      reason: 'This Paid in Full contract is not an attended tour row in the report. It was not added to confirmed paid sales.',
+      salesCents: 0,
+    });
   }
 
   for (const sourceRow of input.outsideColumnRows) {
@@ -802,6 +1045,12 @@ export function buildShowReport(input: {
       nqTours,
       allocatedSalesCents,
       unallocatedSalesCents: salesCents - allocatedSalesCents,
+      paidDeals,
+      paidSalesCents,
+      lateDeals,
+      lateSalesCents,
+      untimedPaidDeals,
+      untimedPaidSalesCents,
     },
     selected,
     reps: visibleReps,

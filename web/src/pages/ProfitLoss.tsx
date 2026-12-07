@@ -111,7 +111,7 @@ export default function ProfitLoss() {
     <>
       <PageHeader
         title="P&L"
-        sub="We Got Paid counts each Paid in Full booking once. Expenses stay on the show where they are entered."
+        sub="We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered."
         actions={shows && shows.length > 0 ? (
           <label className="inline-label">
             Show

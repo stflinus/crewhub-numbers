@@ -12,7 +12,9 @@ import { interpretManifestPreview } from '../supabase/functions/_shared/interpre
 import {
   canPreviewManifest,
   classifyManifestBody,
+  cronSecretMatches,
   dispatchManifestRequest,
+  mergeLockedManifestShows,
   readManifestImportAction,
   readManifestPaySave,
   readManifestSyncAction,
@@ -825,6 +827,15 @@ function importHarness(florida: unknown, texas: unknown, roles: readonly string[
     if (url.endsWith('/rest/v1/rpc/current_employee')) {
       return Response.json([{ roles }]);
     }
+    if (url.endsWith('/rest/v1/rpc/begin_manifest_sync')) {
+      return Response.json('22222222-2222-2222-2222-222222222222');
+    }
+    if (url.endsWith('/rest/v1/rpc/finish_manifest_sync')) {
+      return Response.json(null);
+    }
+    if (url.endsWith('/rest/v1/rpc/published_locked_manifest_shows')) {
+      return Response.json([]);
+    }
     if (url.endsWith('/rest/v1/rpc/publish_report_snapshot')) {
       return Response.json({
         id: '11111111-1111-1111-1111-111111111111',
@@ -1014,6 +1025,15 @@ function failedReadHarness() {
     if (url.endsWith('/rest/v1/rpc/current_employee')) {
       return Response.json([{ roles: ['admin'] }]);
     }
+    if (url.endsWith('/rest/v1/rpc/begin_manifest_sync')) {
+      return Response.json('22222222-2222-2222-2222-222222222222');
+    }
+    if (url.endsWith('/rest/v1/rpc/finish_manifest_sync')) {
+      return Response.json(null);
+    }
+    if (url.endsWith('/rest/v1/rpc/published_locked_manifest_shows')) {
+      return Response.json([]);
+    }
     if (url.endsWith('/rest/v1/rpc/record_report_sync_failure')) {
       return Response.json(null);
     }
@@ -1050,6 +1070,71 @@ assert.equal(failedSyncResult.status, 502);
 assert.equal(failedSync.calls.some((call) => call.url.includes('publish_report_snapshot')), false);
 assert.equal(failedSync.calls.some((call) => call.url.includes('import_verified_manifest_deals')), false);
 assert.equal(failedSync.calls.some((call) => call.url.includes('record_report_sync_failure')), true);
+const failedFinish = failedSync.calls.find((call) => call.url.endsWith('/rest/v1/rpc/finish_manifest_sync'));
+assert.equal(JSON.parse(failedFinish?.body ?? '{}').p_status, 'failed');
+assert.equal(failedSync.calls.some((call) => call.url.includes('publish_report_snapshot')), false);
+
+const expectedSecret = 'a'.repeat(32);
+assert.equal(cronSecretMatches(expectedSecret, expectedSecret), true);
+assert.equal(cronSecretMatches(`${expectedSecret}x`, expectedSecret), false);
+assert.equal(cronSecretMatches('b'.repeat(32), expectedSecret), false);
+assert.equal(cronSecretMatches(null, expectedSecret), false);
+assert.equal(cronSecretMatches(expectedSecret, 'short'), false);
+const mergedShows = mergeLockedManifestShows(
+  [
+    {
+      sheetId: 11,
+      counts: { records: 2 },
+      presenterName: 'Shane',
+      directorName: 'Shane',
+      records: [
+        { bookingId: 'KEEP', salePrice: '20.00' },
+        { bookingId: 'NEW', salePrice: '5.00' },
+      ],
+    },
+    {
+      sheetId: 12,
+      counts: { records: 1 },
+      presenterName: 'Mike',
+      directorName: 'Mike',
+      records: [{ bookingId: 'OPEN', salePrice: '9.00' }],
+    },
+  ],
+  [
+    {
+      sheetId: 11,
+      counts: { records: 1 },
+      records: [{ bookingId: 'KEEP', salePrice: '10.00' }],
+    },
+  ],
+);
+assert.equal(mergedShows[0]?.presenterName, 'Shane');
+assert.equal(mergedShows[0]?.directorName, 'Shane');
+assert.deepEqual(
+  mergedShows[0]?.records.map((record) => [record.bookingId, record.salePrice]),
+  [
+    ['KEEP', '10.00'],
+    ['NEW', '5.00'],
+  ],
+);
+assert.equal(mergedShows[1]?.records[0]?.salePrice, '9.00');
+const weeklySync = fs.readFileSync(new URL('../../../../supabase/migrations/20261207170000_manifest_weekly_sync.sql', import.meta.url), 'utf8');
+assert.equal(weeklySync.includes("at time zone 'America/Chicago'"), true);
+assert.equal(weeklySync.includes('extract(isodow from local_time.chicago) = 1'), true);
+assert.equal(weeklySync.includes('extract(hour from local_time.chicago) = 3'), true);
+assert.equal(weeklySync.includes("'0 8,9 * * 1'"), true);
+assert.equal(weeklySync.includes('manifest_sync_in_progress'), true);
+assert.equal(weeklySync.includes('A manifest booking is duplicated'), true);
+assert.equal(weeklySync.includes('refresh_tour_assignments'), true);
+assert.equal(weeklySync.includes('paid_in_full'), false);
+assert.equal(weeklySync.includes('confirmed_status'), false);
+const scheduledSync = fs.readFileSync(new URL('../supabase/functions/manifest-sync/index.ts', import.meta.url), 'utf8');
+assert.equal(scheduledSync.includes('x-cron-secret'), true);
+assert.equal(scheduledSync.includes("'schedule'"), true);
+assert.equal(scheduledSync.includes('current_employee'), false);
+const manualSync = fs.readFileSync(new URL('../lib/load-report-snapshot.ts', import.meta.url), 'utf8');
+assert.equal(manualSync.includes("action: 'sync-report-snapshot'"), true);
+assert.equal(manualSync.includes('scheduled-manifest-sync'), false);
 
 const reportLoad = fs.readFileSync(new URL('../lib/load-report-snapshot.ts', import.meta.url), 'utf8');
 const reportLoadBody = reportLoad.slice(0, reportLoad.indexOf('export async function syncReportSnapshot'));

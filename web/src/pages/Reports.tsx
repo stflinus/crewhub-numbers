@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Card, Empty, Field, PageHeader, Spinner, Tabs } from '../components/ui';
+import { hasRole, useAuth } from '../lib/auth';
+import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { loadConfirmedRoadTeams, loadReportSnapshot, syncReportSnapshot } from '../lib/load-show-report';
+import { reportPayments } from '../../../app/src/numbers/lib/payment-confirmations';
 import {
   parseReportShowKey,
+  reportHeaders,
   reportRecords,
   reportShowKey,
   reportTeamLeads,
+  type SavedReportShow,
   type SavedReportSnapshot,
 } from '../../../app/src/numbers/lib/report-snapshot';
 import {
@@ -14,6 +19,7 @@ import {
   buildShowReport,
   callCenterShare,
   callCenterShowRate,
+  CONFIRMED_PAID_NOTE,
   formatCents,
   formatPercent,
   formatRational,
@@ -24,6 +30,7 @@ import {
   type CallCenterMetrics as CallCenterMetricCounts,
   type ConfirmedRoadTeam,
   type MetricGroup,
+  type ReportPayment,
   type ShowSelection,
 } from '../../../app/src/numbers/lib/show-report';
 
@@ -35,15 +42,23 @@ type ReportState =
   | { status: 'empty'; message: string }
   | { status: 'ready'; snapshot: SavedReportSnapshot; teams: ConfirmedRoadTeam[]; teamsUnavailable: boolean };
 
-const PAID_AMOUNTS = 'Not shown. Written sales are sale prices, not money collected or paid.';
+function labeledNames(shows: readonly SavedReportShow[], field: 'presenterName' | 'directorName'): string[] {
+  return [...new Set(shows.flatMap((show) => (show[field] ? [show[field]] : [])))].sort((left, right) => left.localeCompare(right));
+}
 
 export default function Reports() {
+  const { me } = useAuth();
+  const canSync = hasRole(me, 'admin');
   const [state, setState] = useState<ReportState>({ status: 'loading' });
   const [mode, setMode] = useState<ReportMode>('road');
   const [rep, setRep] = useState<string | null>(null);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [callTeam, setCallTeam] = useState<string | null>(null);
   const [showKey, setShowKey] = useState('ytd');
+  const [presenter, setPresenter] = useState<string | null>(null);
+  const [director, setDirector] = useState<string | null>(null);
+  const [payments, setPayments] = useState<ReportPayment[]>([]);
+  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -78,8 +93,17 @@ export default function Reports() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams()]).then(([snapshot, teams]) => {
-      if (!cancelled) applyLoad(snapshot, teams);
+    void Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations()]).then(([snapshot, teams, confirmations]) => {
+      if (!cancelled) {
+        applyLoad(snapshot, teams);
+        if (confirmations.state === 'ready') {
+          setPayments(reportPayments(confirmations.rows));
+          setPaymentMessage(null);
+        } else {
+          setPayments([]);
+          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid sales are omitted.');
+        }
+      }
     });
     return () => {
       cancelled = true;
@@ -90,17 +114,24 @@ export default function Reports() {
     setSyncing(true);
     setSyncMessage(null);
     const result = await syncReportSnapshot();
-    const [snapshot, teams] = await Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams()]);
+    const [snapshot, teams, confirmations] = await Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations()]);
     applyLoad(snapshot, teams);
+    if (confirmations.state === 'ready') {
+      setPayments(reportPayments(confirmations.rows));
+      setPaymentMessage(null);
+    } else {
+      setPayments([]);
+      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid sales are omitted.');
+    }
     setSyncMessage(result.state === 'ready' ? 'The saved report was updated.' : result.message);
     setSyncing(false);
   }
 
-  const syncButton = (
+  const syncButton = canSync ? (
     <button className="btn" type="button" disabled={syncing} onClick={() => void sync()}>
       {syncing ? 'Syncing…' : 'Sync manifest'}
     </button>
-  );
+  ) : null;
 
   if (state.status === 'loading') return <Spinner />;
   if (state.status === 'error' || state.status === 'empty') {
@@ -131,6 +162,10 @@ export default function Reports() {
     outsideColumnRows: state.snapshot.shows.flatMap((show) => show.outsideColumnRows),
     coverage: null,
     coverages: state.snapshot.shows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
+    presenter,
+    director,
+    headers: reportHeaders(state.snapshot),
+    payments,
   });
   const callCenter = buildCallCenterReport({
     records,
@@ -138,6 +173,9 @@ export default function Reports() {
     spreadsheetId: selected?.spreadsheetId,
     asOf,
     team: callTeam,
+    presenter,
+    director,
+    headers: reportHeaders(state.snapshot),
   });
   const selectedShow = selected
     ? state.snapshot.shows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
@@ -152,7 +190,7 @@ export default function Reports() {
     <>
       <PageHeader
         title="Reports"
-        sub="Written sale prices from the saved report. Paid and collected amounts stay out of these totals."
+        sub="Written sales stay separate from Paid in Full contracts."
         actions={syncButton}
       />
       <p className="small">
@@ -162,6 +200,11 @@ export default function Reports() {
           ? ` ${state.snapshot.snapshots.length} manifests are included.`
           : ''}
       </p>
+      {state.snapshot.access === 'delayed' ? (
+        <p className="small">
+          Aggregate numbers include completed reporting weeks through {state.snapshot.releaseThrough}. Newer weeks are not included.
+        </p>
+      ) : null}
       {state.snapshot.lastFailure ? (
         <p className="form-error" role="alert">
           The latest sync failed: {state.snapshot.lastFailure.message} This report is still the save from{' '}
@@ -246,6 +289,22 @@ export default function Reports() {
               </select>
             </Field>
           )}
+          <Field label="Presenter" hint="Show-level name from cell E12.">
+            <select aria-label="Presenter" value={presenter ?? 'all'} onChange={(event) => setPresenter(event.target.value === 'all' ? null : event.target.value)}>
+              <option value="all">All presenters</option>
+              {labeledNames(state.snapshot.shows, 'presenterName').map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Director" hint="Uses the E12 presenter until the director source is confirmed.">
+            <select aria-label="Director" value={director ?? 'all'} onChange={(event) => setDirector(event.target.value === 'all' ? null : event.target.value)}>
+              <option value="all">All directors</option>
+              {labeledNames(state.snapshot.shows, 'directorName').map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+          </Field>
         </form>
         {mode === 'road' && state.teamsUnavailable ? <p className="small">Road teams are unavailable.</p> : null}
         {mode === 'road' && !state.teamsUnavailable && report.teams.length === 0 ? (
@@ -253,7 +312,8 @@ export default function Reports() {
         ) : null}
       </Card>
 
-      <Card title={title} sub={PAID_AMOUNTS}>
+      <Card title={title} sub={CONFIRMED_PAID_NOTE}>
+        {paymentMessage ? <p className="form-error" role="alert">{paymentMessage}</p> : null}
         {showSelection === 'ytd' ? (
           <p className="small">
             Includes {includedShows.length === 0 ? 'no loaded shows' : includedShows.join(', ')}. The full year is not loaded.
@@ -291,12 +351,15 @@ export default function Reports() {
                 ['NQ tours', String(report.reconciliation.nqTours)],
                 ['Written deals', String(report.reconciliation.deals)],
                 ['Written sales', formatCents(report.reconciliation.salesCents)],
-                ['Paid amounts', PAID_AMOUNTS],
+                ['Confirmed paid deals', String(report.reconciliation.paidDeals)],
+                ['Confirmed paid sales', formatCents(report.reconciliation.paidSalesCents)],
+                ['Late confirmed sales, already included above', formatCents(report.reconciliation.lateSalesCents)],
+                ['Confirmed sales with no confirmation time, already included above', formatCents(report.reconciliation.untimedPaidSalesCents)],
                 ['Allocated written sales', formatCents(report.reconciliation.allocatedSalesCents)],
                 ['Unallocated written sales', formatCents(report.reconciliation.unallocatedSalesCents)],
               ]} />
               <p className="small">
-                Close percentage = written deal credit ÷ tour credit for that category. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷ written deal credit.
+                Close percentage = written deal credit ÷ tour credit for that category. Confirmed paid sales are not added to that percentage. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷ written deal credit.
               </p>
               <h3>Data exceptions</h3>
               {report.exceptions.length === 0 ? <Empty>No data exceptions.</Empty> : (
@@ -345,7 +408,10 @@ function GroupMetrics({ group }: { group: MetricGroup }) {
       ['NQ tours', formatRational(group.nqTours)],
       ['Written deals', formatRational(group.deals)],
       ['Written sales', formatRationalCents(group.sales)],
-      ['Paid amounts', PAID_AMOUNTS],
+      ['Confirmed paid deals', formatRational(group.paidDeals)],
+      ['Confirmed paid sales', formatRationalCents(group.paidSales)],
+      ['Late confirmed sales, already included above', formatRationalCents(group.lateSales)],
+      ['Confirmed sales with no confirmation time, already included above', formatRationalCents(group.untimedPaidSales)],
       ['Close percentage, all attended', ratioLabel(group.deals, group.tours, 'Unavailable. No attended tours.')],
       ['Close percentage, YES', ratioLabel(group.yesDeals, group.yesTours, 'Unavailable. No YES tours.')],
       ['Close percentage, POP', ratioLabel(group.popDeals, group.popTours, 'Unavailable. No POP tours.')],
@@ -372,7 +438,7 @@ function CallCenterMetrics({ metrics }: { metrics: CallCenterMetricCounts }) {
       ['POP %', share(metrics.pop)],
       ['NQ %', share(metrics.nq)],
       ['Purchase %', share(metrics.purchases)],
-      ['Paid amounts', PAID_AMOUNTS],
+      ['Confirmed paid sales', 'Listed with road reps. This view keeps written purchase counts.'],
     ]} />
   );
 }
@@ -382,7 +448,7 @@ function unavailableNeed(metric: { name: string; needs: string }): string {
     return 'Needs an office Pending status. Written deals stay written sales and are not counted as paid.';
   }
   if (metric.name === 'Amount collected') {
-    return 'Needs money collected. Written sales are sale prices, not amounts paid.';
+    return 'Needs money collected. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.';
   }
   return `Needs ${metric.needs}`;
 }

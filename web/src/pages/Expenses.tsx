@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EXPENSE_RULES, expenseEventLabel, expenseLinesTotal, expensePayerTotal, expenseReceiptAttached, expenseSubmissionStatusText, type ExpenseSubmission } from '../../../app/src/numbers/lib/parse-expenses';
-import { chicagoCivilDate, oldestOpenExpenseWeek, owedExpenseFridays, type ExpenseCompletion } from '../../../app/src/numbers/lib/expense-week';
+import { chicagoCivilDate, expenseEditorWeek, owedExpenseFridays, weeksOpenForAnotherForm } from '../../../app/src/numbers/lib/expense-week';
 import { expenseReceiptLabel, expenseReceiptRowVisible, lineIdsForSubmission, prepareExpenseForm, reimbursementArchiveModel, reimbursementModelFor, syncExpenseRecords, type ExpenseSignatureStamp } from '../../../app/src/numbers/lib/expense-form';
 import { buildReimbursementPdf, REIMBURSEMENT_ROW_COUNT } from '../../../app/src/numbers/lib/reimbursement-pdf';
 import { Card, Empty, PageHeader, Spinner } from '../components/ui';
@@ -16,7 +16,6 @@ import {
   firstApproveExpense,
   loadExpenseWorkspace,
   recordExpensePayment,
-  returnExpenseForCorrection,
   removeExpenseLine,
   removeExpenseReceipt,
   saveExpenseDraft,
@@ -49,6 +48,7 @@ export default function Expenses() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [help, setHelp] = useState(false);
+  const [extraStart, setExtraStart] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'lines' | 'none'>('lines');
   const [typedItems, setTypedItems] = useState<string[] | null>(null);
@@ -71,12 +71,15 @@ export default function Expenses() {
 
   const today = chicagoCivilDate(new Date());
   const filed = useMemo(() => (workspace?.submissions ?? []).filter((item) => item.status !== 'draft'), [workspace]);
-  const openWeek = useMemo(() => {
-    const statuses: Record<string, ExpenseCompletion> = {};
-    for (const item of workspace?.submissions ?? []) statuses[item.weekEnd] = item.status;
-    return oldestOpenExpenseWeek(statuses, today);
-  }, [workspace, today]);
-  const mine = openWeek ? workspace?.submissions.find((item) => item.weekStart === openWeek.weekStart) ?? null : null;
+  const openWeek = useMemo(
+    () => expenseEditorWeek(workspace?.submissions ?? [], today, extraStart),
+    [workspace, today, extraStart],
+  );
+  const anotherWeeks = useMemo(
+    () => weeksOpenForAnotherForm(workspace?.submissions ?? [], today).filter((item) => item.weekStart !== openWeek?.weekStart),
+    [workspace, today, openWeek],
+  );
+  const mine = openWeek ? workspace?.submissions.find((item) => item.weekStart === openWeek.weekStart && item.status === 'draft') ?? null : null;
   const record = historyId ? filed.find((item) => item.submissionId === historyId) ?? null : null;
   const active = record ?? (history ? null : mine);
   const editable = !history && !record && Boolean(openWeek) && (!mine || mine.status === 'draft');
@@ -275,7 +278,7 @@ export default function Expenses() {
       {help && (
         <Card title="Expense help">
           <p>{EXPENSE_RULES}</p>
-          <p>Fill the reimbursement PDF for the oldest required week. Contractor name is filled from the signed-in profile and cannot be edited. Location is entered on the form. The submission date is the America/Chicago date recorded when submit succeeds. Saving a draft does not submit the week. Each expense date uses a calendar limited to this reporting week. The expense item is Airport parking, Uber, Office equipment, or Other. Other reveals a text field for that item. Receipt attached follows a file stored on that line. The signature and signature date stay blank until you confirm Submit. Save a draft without filing the week. Each line keeps its own receipt, with preview, replace, and remove. No expenses this week files that week. Submit places the week in Needs Approval once. First approval and final approval stay separate. A reviewer can return the same report for correction with a reason. Final approval does not record payment.</p>
+          <p>Fill the reimbursement PDF for the oldest required week. Contractor name is filled from the signed-in profile and cannot be edited. Location is entered on the form. The submission date is the America/Chicago date recorded when submit succeeds. Saving a draft does not submit the week. Each expense date uses a calendar limited to this reporting week. The expense item is Airport parking, Uber, Office equipment, or Other. Other reveals a text field for that item. Receipt attached follows a file stored on that line. The signature and signature date stay blank until you confirm Submit. Save a draft without filing the week. Each line keeps its own receipt, with preview, replace, and remove. No expenses this week files that week. Submit places the week in Needs Approval once. Support or an admin gives first approval. Mike gives final approval. A submitted form and its receipts cannot be edited. Additional expenses, including expenses in the same week, are a separate form. The on-time deadline is Friday 5:00 PM Central. Final approval does not record payment.</p>
         </Card>
       )}
       {compliance?.locked && (
@@ -314,12 +317,15 @@ export default function Expenses() {
           )}
           {!history && !openWeek && (
             <Card title={owedExpenseFridays(today).length === 0 ? 'No expense week is due yet' : 'All required weeks are filed'}>
-              <p>{owedExpenseFridays(today).length === 0 ? 'No expense week is due yet.' : 'All required weeks are filed.'}</p>
+              <p>{owedExpenseFridays(today).length === 0 ? 'No expense week is due yet.' : 'All required weeks are filed. A submitted form and its receipts cannot be edited. Additional expenses in a filed week need a separate form. The on-time deadline is Friday 5:00 PM Central.'}</p>
             </Card>
           )}
           {showForm && week && !record && <p className="muted">Filing {formatRange(week.weekStart, week.weekEnd)}. Save draft does not file this week.</p>}
           {mine?.status === 'draft' && mine.returnReason && !history && <p>Returned for correction: {mine.returnReason}</p>}
-          {record && <p className="muted">{formatRange(record.weekStart, record.weekEnd)}. {expenseSubmissionStatusText(record)} This filed form stays locked.</p>}
+          {!history && anotherWeeks.map((item) => (
+            <button type="button" className="btn btn-ghost" key={item.weekStart} onClick={() => setExtraStart(item.weekStart)}>File another reimbursement for {formatRange(item.weekStart, item.weekEnd)}</button>
+          ))}
+          {record && <p className="muted">{formatRange(record.weekStart, record.weekEnd)}. {expenseSubmissionStatusText(record)} This filed form and its receipts cannot be edited.</p>}
           {showForm && pdfError && <p className="form-error" role="alert">{pdfError}</p>}
           {showForm && (pdfBytes ? <ExpensePdfFrame ref={pdfRef} bytes={pdfBytes} weekStart={(record ?? mine)?.weekStart ?? week?.weekStart} weekEnd={(record ?? mine)?.weekEnd ?? week?.weekEnd} onError={setPdfError} onItems={(items, occupied) => {
             setTypedItems(items);
@@ -452,7 +458,7 @@ export default function Expenses() {
             </ol>
           )}
           {canReview && (
-            <Card title="Review" sub="First approval and final approval are separate.">
+            <Card title="Review" sub="Support or an admin gives first approval. Mike gives final approval. A submitted form cannot be edited.">
               {workspace.review.length === 0 ? <Empty>Nothing is waiting for your review.</Empty> : workspace.review.map((item) => {
                 const total = expenseLinesTotal(item.lines.map((line) => line.amount));
                 return (
@@ -492,10 +498,6 @@ export default function Expenses() {
                         await finalApproveExpense(item.submissionId);
                         setMessage('Final approval recorded. This is not a payment.');
                       })}
-                      onReturn={(reason) => void run(async () => {
-                        await returnExpenseForCorrection(item.submissionId, reason);
-                        setMessage('Returned for correction. The same report stays open.');
-                      })}
                       onPay={(amount, paidOn) => void run(async () => {
                         await recordExpensePayment(item.submissionId, amount, paidOn);
                         setMessage('Recorded the reimbursement payment. This is separate from approval.');
@@ -513,7 +515,7 @@ export default function Expenses() {
 }
 
 function ReviewActions({
-  submission, busy, canFirst, canFinal, canRecordPayment, onFirst, onFinal, onReturn, onPay,
+  submission, busy, canFirst, canFinal, canRecordPayment, onFirst, onFinal, onPay,
 }: {
   submission: ExpenseSubmission;
   busy: boolean;
@@ -522,16 +524,10 @@ function ReviewActions({
   canRecordPayment: boolean;
   onFirst: () => void;
   onFinal: () => void;
-  onReturn: (reason: string) => void;
   onPay: (amount: string, paidOn: string) => void;
 }) {
   const personal = expensePayerTotal(submission.lines, 'personal');
-  const canReturn = !submission.payment && (
-    (canFirst && submission.status === 'submitted')
-    || (canFinal && (submission.status === 'first_approved' || submission.status === 'final_approved'))
-  );
   const canPay = canRecordPayment && submission.status === 'final_approved' && submission.declaration === 'lines' && personal !== '0.00' && !submission.payment;
-  const [reason, setReason] = useState('');
   const [paidOn, setPaidOn] = useState(() => chicagoCivilDate(new Date()));
   return (
     <>
@@ -541,13 +537,7 @@ function ReviewActions({
       {canFinal && submission.status === 'first_approved' && (
         <button type="button" className="btn" disabled={busy} onClick={onFinal}>Final approval</button>
       )}
-      {canReturn && (
-        <label>
-          Correction reason
-          <input value={reason} onChange={(event) => setReason(event.target.value)} />
-          <button type="button" className="btn btn-ghost" disabled={busy || reason.trim() === ''} onClick={() => onReturn(reason.trim())}>Return for correction</button>
-        </label>
-      )}
+      <p className="muted">A submitted form and its receipts cannot be edited. Additional expenses need a separate form.</p>
       {canPay && (
         <label>
           Payment date

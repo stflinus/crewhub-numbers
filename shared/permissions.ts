@@ -67,7 +67,7 @@ const OWN: readonly Permission[] = ['schedule.names', 'contact.read_own', 'pay.o
 export const DIRECT_GRANTS: Record<Role, readonly Permission[]> = {
   rep: [...OWN, 'directory.ids', 'deals.own', 'reports.delayed', 'travel.view'],
   team_lead: [...OWN, 'deals.team', 'travel.view'],
-  support: [...OWN, 'deals.all', 'deals.change', 'commission.first_approve', 'expense.first_approve'],
+  support: [...OWN, 'deals.all', 'deals.change', 'reports.current', 'commission.first_approve', 'expense.first_approve'],
   admin: [
     ...OWN,
     'contact.read_all',
@@ -92,10 +92,12 @@ export const DIRECT_GRANTS: Record<Role, readonly Permission[]> = {
   final_approver: [...OWN, 'commission.final_approve', 'expense.final_approve'],
 };
 
-/** Delete these role_permissions rows to drop that first-approval grant on its own. */
+/** Delete these role_permissions rows to drop that first-approval grant on its own.
+ * Support reimbursement first approval is confirmed and is not in this list.
+ * Support commission first approval, and both travel-manager first approvals, stay provisional.
+ */
 export const PROVISIONAL_FIRST_APPROVAL: readonly (readonly [Role, Permission])[] = [
   ['support', 'commission.first_approve'],
-  ['support', 'expense.first_approve'],
   ['travel_manager', 'commission.first_approve'],
   ['travel_manager', 'expense.first_approve'],
 ];

@@ -20,12 +20,12 @@ Who can see deals, reports, and pay stays in `supabase/permissions.md`. Receipt 
 - Pay includes admin commission preparation for written deals from the verified manifest shows: the show, booking, salesman names, category, and sale amount. Admin enters deed counts and payment flags for those bookings. The browser submits the spreadsheet, sheet, show name, and booking ID with those inputs. The read-only manifest connection reads the sale amount, category, and salesman names from that verified sheet. A missing booking and a duplicate booking are rejected. No employee ID is required for that preview. The inputs are stored by spreadsheet ID, sheet ID, and booking ID, and the server calculates the Potential commission, including equal splits, rounding, bonuses, and the 22% cap. A salesman name does not create an account and does not permit approved pay. Linking that exact source name to an employee ID later keeps the stored inputs and does not add a second commission. PAC and the payment flags stay unanswered until an admin enters them. The report’s demo that counts a written deal as paid is not pay eligibility.
 - Potential commission in admin preparation belongs to the show’s Saturday–Friday week, using America/Chicago time. The week comes from the verified show dates. A show whose dates are missing, do not match one verified show, or cross a Friday is “Week not assigned,” and those amounts stay out of weekly totals. A name total adds only that name’s calculated Potential shares. Unavailable commissions in the week are identified and left out of the total. Approved pay is a separate statement and does not include those Potential amounts.
 - `public.calculate_commission` calculates one deal’s commission from its inputs. `public.commission_approval_eligibility` reports whether Paid in Full and rescission clearance are both present. Neither function reads a deal, approves pay, or shows a statement. A missing required input returns unavailable.
-- Commissions and reimbursements require admin approval first, then Mike’s `final_approver` approval. The approved personal statement becomes visible immediately after final approval. A performance-report delay does not hide it. Holding `admin` does not grant final approval. Mike holds both `admin` and `final_approver`. Admin approval alone does not finalize pay or a reimbursement.
+- Commissions require admin approval first, then Mike’s `final_approver` approval. Reimbursements require first approval from support or an admin, then Mike’s `final_approver` approval. The approved personal statement becomes visible immediately after final approval. A performance-report delay does not hide it. Holding `admin` or `support` does not grant final approval. Mike holds both `admin` and `final_approver`. First approval alone does not finalize pay or a reimbursement.
 - The database enforces the calculation, who owns the row, and both approval steps. A client cannot supply the commission amount, the owner, an approver, or a timestamp.
 
 ### Unresolved pay questions
 
-These stay open. The open items already listed in `supabase/permissions.md` also stay in force, including how the four-week performance-report delay is calculated.
+These stay open. The open items already listed in `supabase/permissions.md` also stay in force. The four-week performance-report delay is a completed Saturday–Friday week whose Friday is at least 28 days before the current America/Chicago date.
 
 - Whether a deal with no deeds is zero PAC or cannot be calculated. A missing deed list stays unavailable and is not treated as zero.
 - Which tier applies when the sale price minus PAC is zero or negative. The calculator returns unavailable for that net.
@@ -56,12 +56,13 @@ Internal manifest management with web access is discussion only. It is not appro
 - `SALESMAN` supplies those assignments. Split names on `/`, `\`, or `&`, then trim each name. Other punctuation stays inside the token.
 - Resolve each token through an explicit employee mapping. A missing mapping and more than one mapping for the same token are flagged. Neither one chooses an employee.
 - A sale price is valid when the trimmed source text is a positive number, with an optional leading `$`, thousands commas, and at most two decimal places. Zero, a blank, and any other text are not a valid sale price.
-- A valid sale price creates one written deal, initially `Pending`, only when the tour resolves to 1–4 employees. More than four employees on a deal remains outside scope. The two verified manifest tabs are the exception: their written deals are stored from the manifest read even when a salesman name is unmapped. The name is kept and does not create an employee or grant access. A repeat read of those tabs keeps the office status, deal notes, and pay inputs, and does not create a second deal.
+- A valid sale price creates one written deal, initially `Pending`, only when the tour resolves to 1–4 employees. More than four employees on a deal remains outside scope. The two verified manifest tabs are the exception: their written deals are stored from the manifest read even when a salesman name is unmapped. The name is kept and does not create an employee or grant access. A repeat read of those tabs keeps the office status, payment confirmation, deal notes, and pay inputs, and does not create a second deal. An employee already stored for the same salesman name is kept.
 - One tour has at most one written deal. The source identity is the spreadsheet id, the sheet id, and the booking ID. A repeated booking ID in one import is rejected and does not replace another client. A moved row keeps the same tour.
 - `CONF/CXL` is the source appointment value. It stays separate from the office deal status.
 - The manifest Team value is the call-center association. It does not grant team-lead access.
 - A tour’s road teams are established when its rep assignments first resolve, then retained. The retained team is the one team shared by every assigned rep. If there is no single shared team and every assigned rep has exactly one road team, those teams are retained. A rep’s other or later memberships are not added. When a rep belongs to more than one road team and that does not narrow to one shared team, no team lead receives the tour.
 - Source cells are kept on the tour. Approved override rows have a place beside that source data. This slice does not apply those override rows.
+- The cloned manifest synchronizes every Monday at 3:00 AM America/Chicago. The schedule follows Central Standard Time and Central Daylight Time. An admin can still start the same synchronization. A second run waits until the first finishes. After a successful sync, each completed Saturday–Friday week is locked: existing bookings, sale prices, and employee assignments stay as stored, and a new booking can still be added. Deal status, payment confirmation, notes, and pay inputs remain available to the roles that already have them. Presenter and director continue to come from E12. The reporting snapshot is replaced only after the import succeeds. A failed sync keeps the published snapshot and records the failure.
 - Support and admin set a written deal to Pending, Paid in Full, or Canceled through the server. The change is stored immediately and does not require approval. Rep, team lead, and final approver cannot change deals. The database enforces that, and a direct table update stays blocked.
 - Deal notes are separate timestamped entries. The author is the signed-in employee. A correction is a new note. The app does not edit or delete notes.
 - Support can read every written deal and its stored client details, and can add notes on those deals. Support sees employee IDs for assignees and note authors. Employee legal names stay with admin.
@@ -74,7 +75,7 @@ Reports remain required. The admin show report below reads the live manifest. It
 - Separately from those call-center reports, support rep tour mix, paid-deal close rates, the CXL percentage, and pending counts.
 - Rep tour mix counts attended tours for each rep. `YES`, `POP`, and `NQ` stay separate, including tours with no written deal.
 - Show, road team, and rep selections use the same metrics. Tour counts stay split into `YES`, `POP`, and `NQ`. Written deals and written sales are reported for that same selection.
-- Close percentage = paid deal credit ÷ attended tour credit. It is shown for all attended tours and again for `YES`, `POP`, and `NQ`. POP percentage = POP tour credit ÷ attended tour credit. NQ percentage = NQ tour credit ÷ attended tour credit.
+- Close percentage = written deal credit ÷ attended tour credit. It is shown for all attended tours and again for `YES`, `POP`, and `NQ`. Confirmed paid sales are reported beside it and are not added into that percentage. POP percentage = POP tour credit ÷ attended tour credit. NQ percentage = NQ tour credit ÷ attended tour credit.
 - Average written sale price = written sales ÷ written deal credit. A zero deal credit makes that average unavailable.
 - Sales, tour credit, and deal credit split equally among the participating reps on a row. Show totals count each attended row and each valid sale once.
 - Pending deals appear on their own and are excluded from paid-deal counts.
@@ -92,42 +93,51 @@ These reference metrics stay unavailable on this report because the live manifes
 - Cancellation percentage needs an office Canceled status. `CONF/CXL` is the source appointment value.
 - A separate pending count needs an office Pending status. The demo assumption treats every valid written deal as paid.
 - Amount collected needs money collected. `AMOUNT` is the sale price.
-- Late payment needs a late-payment flag.
 - Deed count, loan, and PAC need deed and loan fields.
 - Payment-method bonuses need a payment method.
-- Presenter and director totals need presenter and director columns. The salesman cell is the rep.
 
-Reps and team leads still see performance reports four weeks behind. Admins still see current reports. Those access rules are unchanged.
+Reps and team leads see aggregate performance for completed Saturday–Friday reporting weeks whose Friday is at least 28 days before the current America/Chicago date. Admins and support see current reports. A rep’s own deals stay available immediately. Approved personal pay is not delayed.
+
+### Presenter, director, and payment confirmation
+
+Presenter and director are show-level names. The presenter is the single name in cell E12 on the blue line. A blank E12, or an E12 value that is not one person, is flagged and not guessed. A Podium speaker label is not the presenter.
+
+TODO: CONFIRM WITH MIKE — The director is provisionally the same person as the presenter in E12. Change that assignment when the director source is confirmed.
+
+Confirmed paid sales are the full sale price of each contract whose office status is Paid in Full. Each booking is counted once. Written sales stay the manifest sale price and are not added to confirmed paid sales. Support or admin records the confirmation in CrewHub. The status change stores when it was marked Paid in Full and which account confirmed it. Older Paid in Full rows have no confirmation time. That time is not backfilled. Those rows still count as confirmed paid, and their commission period stays unconfirmed.
+
+TODO: CONFIRM WITH MIKE — The Friday commission cutoff and late-payment treatment are provisional business rules. Verify before production deployment.
+
+A contract qualifies for its show's Saturday–Friday commission period only when it is marked Paid in Full at or before 5:00 PM America/Chicago on that Friday. A later confirmation does not change that period's commission total. It is not assigned to a future commission period until that rule is confirmed. The cutoff lives in `commission-cutoff.ts` and `commission_cutoff`.
+
+Paid contracts always count toward the original seminar's profit and loss, regardless of when payment is confirmed. Each paid contract is counted once. Written sales are not added to We Got Paid. Expense categories and reimbursement forms stay as they are.
 
 ### Unresolved reporting questions
 
-- Treatment of late deals and late payments in show sales reports. This is awaiting Tuesday confirmation.
-- Whether those late deals and payments stay attributed to the original show for profit and loss. This is awaiting Tuesday confirmation.
-- How the four-week performance-report delay is calculated. This remains in `supabase/permissions.md`.
+- How a payment marked after the Friday cutoff qualifies for a future commission period. It is not assumed.
+- Whether a team lead’s delayed aggregate report should be limited to that lead’s team. The released weeks are the same company-wide weeks a rep can see. Team deals stay live.
 
 ## Expenses
 
-A reporting week is Saturday through Friday, America/Chicago. Expenses for that week are due on its Friday. The time of day on Friday is not set, so the due day itself is not overdue. Overdue days are later Chicago civil dates.
+A reporting week is Saturday through Friday, America/Chicago. A reimbursement is on time when it is submitted at or before 5:00 PM America/Chicago on that Friday. A submission after that instant is late. It is still accepted, and it is not moved to another week. The deadline is `expense_submission_deadline`. Friday’s civil date itself does not start the reminder or the lock.
 
 The first owed Friday is December 4, 2026. Weeks that closed before these rules were in force are not owed.
 
-- A reminder begins when an owed week is five days past its Friday and has not been submitted.
-- Access locks when an owed week is twelve days past its Friday and has not been submitted. The lock closes the rest of the signed-in website and phone app. Expenses stays open so the week can be finished, and account settings stay open. Signing out stays available.
-- Submitting that week’s expenses, or submitting a no-expenses declaration, unlocks immediately. A draft does not. First approval and final approval are still required before a personal reimbursement is approved. Unlocking is not approval.
-- An expense submission needs a stored receipt on every line. A no-expenses declaration cannot include a line or a receipt.
+- A reminder begins when an owed week is five civil days past its Friday and has no submitted form.
+- Access locks when an owed week is twelve civil days past its Friday and has no submitted form. The lock closes the rest of the signed-in website and phone app. Expenses stays open so the week can be finished, and account settings stay open. Signing out stays available.
+- Submitting that week’s expenses, or submitting a no-expenses declaration, unlocks immediately. A draft does not. One submitted form finishes the week for the reminder and the lock. Another draft in that week does not reopen the lock.
+- Support or an admin records first approval. Mike records final approval through the `final_approver` role. Holding admin or support does not grant final approval. Unlocking is not approval.
+- A submitted form and its receipts cannot be edited or deleted. Returning a form for correction does not reopen it. Additional expenses, including expenses in the same week, are a separate form. Each form still needs a stored receipt on every personal line. A no-expenses declaration cannot include a personal line or a receipt.
 
 ### Unresolved expense questions
 
-- The exact time of day on Friday when the week becomes due.
-- Whether a submitted expense or a “no expenses” declaration can be changed or deleted.
 - Receipt size and type limits.
-- Whether support’s provisional first-approval grant replaces the written rule that support does not approve reimbursements.
+- Travel-manager reimbursement first approval remains provisional. Support commission first approval remains provisional.
 
 ## Awaiting Tuesday confirmation
 
 These items are not confirmed decisions and are not approved scope:
 
-- Treatment of late deals and late payments in show sales reports.
-- Attribution of those late deals and payments to the original show for profit and loss.
+- How a late payment qualifies for a future commission period.
 - Director overrides on weekly collections before or after PAC.
 - Whether Mike wants internal manifest management with web access. This is discussion only.

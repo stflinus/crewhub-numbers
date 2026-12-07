@@ -28,14 +28,14 @@ function failureKind(error: unknown): 'network' | 'unavailable' {
   return isNetworkFailure(like) ? 'network' : 'unavailable';
 }
 
-/** Loads every written deal for an admin. The database call sends no employee id. */
-export async function loadAllDeals(): Promise<DealLoad> {
+/** Loads every written deal. Support receives employee ids. Admin receives legal names. */
+export async function loadAllDeals(view: 'ids' | 'names'): Promise<DealLoad> {
   try {
     const { data, error } = await supabase.rpc('all_deals');
     if (error) {
       return { state: 'error', kind: failureKind(error) };
     }
-    const payload = interpretDeals(data, 'names', 'full');
+    const payload = interpretDeals(data, view, 'full');
     if (payload.status === 'invalid') {
       return { state: 'error', kind: 'unavailable' };
     }
@@ -66,13 +66,13 @@ export async function updateDealStatus(dealId: string, status: DealStatus): Prom
 }
 
 /** Loads notes for one deal, including the server time and author. */
-export async function loadDealNotes(dealId: string): Promise<NoteLoad> {
+export async function loadDealNotes(dealId: string, view: 'ids' | 'names'): Promise<NoteLoad> {
   try {
     const { data, error } = await supabase.rpc('deal_notes', { target_deal: dealId });
     if (error) {
       return { state: 'error', kind: failureKind(error) };
     }
-    const payload = interpretDealNotes(data, 'names');
+    const payload = interpretDealNotes(data, view);
     if (payload.status === 'invalid') {
       return { state: 'error', kind: 'unavailable' };
     }

@@ -125,7 +125,7 @@ export function ProfitLossPanel() {
     <Screen onRefresh={load}>
       <View>
         <Text style={s.h1}>P&L</Text>
-        <Muted>We Got Paid counts each Paid in Full booking once. Expenses stay on the show where they are entered.</Muted>
+        <Muted>We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered.</Muted>
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}

@@ -575,7 +575,7 @@ assert.equal(canAccess(['rep'], 'all-deals'), false);
 assert.equal(canAccess(['team_lead'], 'all-deals'), false);
 assert.equal(canAccess(['final_approver'], 'all-deals'), false);
 assert.equal(canAccess(['support'], 'employees'), false);
-assert.equal(canAccess(['support'], 'reports'), false);
+assert.equal(canAccess(['support'], 'reports'), true);
 assert.equal(canAccess(['rep'], 'employees'), true);
 assert.equal(canAccess(['final_approver'], 'all-deals'), false);
 assert.equal(canAccess(['final_approver'], 'reports'), false);
@@ -593,7 +593,7 @@ function menuTitles(roles: EmployeeRole[]): string[] {
 
 assert.deepEqual(menuTitles(['rep']), ['My deals', 'Reports', 'Pay', 'Expenses', 'Employees']);
 assert.deepEqual(menuTitles(['team_lead']), ['My deals', 'Team deals', 'Reports', 'Pay', 'Expenses', 'Employees']);
-assert.deepEqual(menuTitles(['support']), ['All deals', 'Pay', 'Expenses']);
+assert.deepEqual(menuTitles(['support']), ['All deals', 'Reports', 'Pay', 'Expenses']);
 assert.deepEqual(menuTitles(['admin']), [
   'All deals',
   'Reports',
@@ -1135,6 +1135,27 @@ const totals = namePotentialTotals(savedRecords);
 assert.equal(totals.find((total) => total.name === 'Shane')?.potentialCents, 40000);
 assert.equal(totals.find((total) => total.name === 'Roger')?.potentialCents, 40000);
 assert.equal(totals.every((total) => total.label === 'Nov 14, 2026 – Nov 20, 2026'), true);
+const lateTotals = namePotentialTotals(savedRecords, [{
+  sheetId: 388144267,
+  bookingId: 'FL-100',
+  status: 'paid_in_full',
+  paidAt: '2026-11-20T23:00:01.000Z',
+}]);
+assert.equal(lateTotals.find((total) => total.name === 'Shane')?.potentialCents, null);
+assert.equal(lateTotals.find((total) => total.name === 'Shane')?.excluded.some((item) => item.explanation.includes('not assigned to a later period')), true);
+const onTimeTotals = namePotentialTotals(savedRecords, [{
+  sheetId: 388144267,
+  bookingId: 'FL-100',
+  status: 'paid_in_full',
+  paidAt: '2026-11-20T23:00:00.000Z',
+}]);
+assert.equal(onTimeTotals.find((total) => total.name === 'Shane')?.potentialCents, 40000);
+const lateWeeks = potentialWeekGroups(grouped.rows, new Map([
+  ['11111111-1111-4111-8111-111111111111', { status: 'paid_in_full', paidAt: '2026-11-20T23:00:01.000Z' }],
+]));
+assert.equal(lateWeeks[1]?.potentialTotalCents, null);
+assert.equal(lateWeeks[1]?.rows.length, weeks[1]?.rows.length);
+assert.equal(lateWeeks[0]?.potentialTotalCents, null);
 
 const webDeals = fs.readFileSync(new URL('../../../../web/src/pages/Deals.tsx', import.meta.url), 'utf8');
 const webDealLoad = fs.readFileSync(new URL('../../../../web/src/lib/load-deals.ts', import.meta.url), 'utf8');
@@ -1146,7 +1167,9 @@ assert.equal(webDealLoad.includes("rpc('deal_notes'"), true);
 assert.equal(webDeals.includes('repDisplayName'), true);
 assert.equal(webDeals.includes('isRepName'), true);
 assert.equal(webApp.includes("path=\"deals\""), true);
-assert.equal(webApp.includes("<Only roles={['admin']}><Deals /></Only>"), true);
+assert.equal(webApp.includes("<Only roles={['admin', 'support']}><Deals /></Only>"), true);
+assert.equal(webDeals.includes("allows(me?.roles ?? [], 'directory.legal_names') ? 'names' : 'ids'"), true);
+assert.equal(webDealLoad.includes('interpretDeals(data, view, \'full\')'), true);
 assert.equal(dealList.includes('Import written deals'), true);
 
 console.log('deal_display_checks_passed');

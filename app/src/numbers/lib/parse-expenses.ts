@@ -1,8 +1,8 @@
 export const EXPENSE_RULES =
-  'Expenses are due on the Friday that closes the reporting week, America/Chicago. The time of day on that Friday is not set, so Friday itself is not overdue. The first owed Friday is December 4, 2026. A reminder begins five days after that Friday when the week is still open. Access locks twelve days after that Friday. Submitting the expenses, or declaring no expenses, unlocks immediately. Unlocking does not approve a reimbursement; personal reimbursement still needs first approval and then final approval. Every expense line needs a stored receipt. A no-expenses declaration cannot include a receipt.';
+  'A reimbursement is on time when it is submitted by Friday 5:00 PM America/Chicago. A later submission is late and is still accepted. Friday’s civil date is not a reminder day. A reminder begins five days after that Friday when the week still has no submitted form. Access locks twelve days after that Friday. The first owed Friday is December 4, 2026. Submitting expenses, or declaring no expenses, unlocks immediately. A submitted form and its receipts cannot be edited. Additional expenses, including expenses in the same week, go on a separate form. Unlocking does not approve a reimbursement. Support or an admin gives first approval. Mike gives final approval. Every expense line needs a stored receipt. A no-expenses declaration cannot include a receipt.';
 
 export const EXPENSE_UNRESOLVED_RULES =
-  'These rules are not documented, so they are not applied: the exact time of day on Friday when the week becomes due, whether a submitted expense or a “no expenses” declaration can be changed or deleted, receipt size and type limits, and whether support’s provisional first-approval grant replaces the written rule that support does not approve reimbursements.';
+  'Receipt size and type limits are not set. Travel-manager reimbursement first approval remains a provisional grant. Support commission first approval remains provisional.';
 
 export type ExpenseDeclaration = 'lines' | 'none';
 export type ExpenseStatus = 'draft' | 'submitted' | 'first_approved' | 'final_approved';
@@ -59,6 +59,7 @@ export interface ExpenseSubmission {
   declaration: ExpenseDeclaration;
   status: ExpenseStatus;
   submittedAt: string | null;
+  onTime: boolean | null;
   employeeId: string;
   employeeCode: string;
   contractorName: string;
@@ -108,23 +109,30 @@ export function expenseStatusText(status: ExpenseStatus, declaration: ExpenseDec
     : 'Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.';
 }
 
-export function expenseSubmissionStatusText(submission: Pick<ExpenseSubmission, 'status' | 'declaration' | 'lines'> & Partial<Pick<ExpenseSubmission, 'payment' | 'returnReason'>>): string {
+function withDeadline(text: string, onTime: boolean | null | undefined, status: ExpenseStatus): string {
+  if (status === 'draft' || onTime == null) return text;
+  return `${text} ${onTime ? 'Filed by Friday 5:00 PM Central.' : 'Filed after Friday 5:00 PM Central.'}`;
+}
+
+export function expenseSubmissionStatusText(submission: Pick<ExpenseSubmission, 'status' | 'declaration' | 'lines'> & Partial<Pick<ExpenseSubmission, 'payment' | 'returnReason' | 'onTime'>>): string {
   if (submission.payment) {
-    return `Paid ${submission.payment.amount} on ${submission.payment.paidOn}. Recorded by ${submission.payment.recordedByCode}.`;
+    return withDeadline(`Paid ${submission.payment.amount} on ${submission.payment.paidOn}. Recorded by ${submission.payment.recordedByCode}.`, submission.onTime, submission.status);
   }
   if (submission.status === 'draft' && submission.returnReason) {
     return `Returned for correction: ${submission.returnReason} This week is not filed.`;
   }
   if (submission.status !== 'final_approved' || submission.declaration !== 'lines') {
-    return expenseStatusText(submission.status, submission.declaration);
+    return withDeadline(expenseStatusText(submission.status, submission.declaration), submission.onTime, submission.status);
   }
   const personal = submission.lines.some((line) => line.payer === 'personal');
   const company = submission.lines.some((line) => line.payer === 'company');
   if (personal && company) {
-    return 'Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.';
+    return withDeadline('Final approval recorded. Personal lines are the approved reimbursement. Company-paid lines stay company-paid.', submission.onTime, submission.status);
   }
-  if (company) return 'Final approval recorded. Company-paid lines stay company-paid and are not a reimbursement.';
-  return 'Final approval recorded. Personal lines are the approved reimbursement.';
+  if (company) {
+    return withDeadline('Final approval recorded. Company-paid lines stay company-paid and are not a reimbursement.', submission.onTime, submission.status);
+  }
+  return withDeadline('Final approval recorded. Personal lines are the approved reimbursement.', submission.onTime, submission.status);
 }
 
 export function expenseReceiptAttached(receipts: readonly { receiptId: string }[]): boolean {
@@ -275,6 +283,7 @@ export function interpretExpenseSubmission(value: unknown): ExpenseSubmission {
     declaration: oneOf(row.declaration, ['lines', 'none'] as const, 'expense declaration'),
     status: oneOf(row.status, ['draft', 'submitted', 'first_approved', 'final_approved'] as const, 'expense status'),
     submittedAt: optionalText(row.submittedAt, 'expense submitted time'),
+    onTime: row.onTime === true ? true : row.onTime === false ? false : null,
     employeeId: textValue(row.employeeId, 'expense employee'),
     employeeCode: textValue(row.employeeCode, 'expense employee code'),
     contractorName: textValue(row.contractorName, 'contractor name'),

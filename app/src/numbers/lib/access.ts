@@ -155,11 +155,11 @@ export function screenMessages(screen: AppScreen, roles: readonly EmployeeRole[]
     case 'deal-notes':
       return [];
     case 'reports':
-      if (hasRole(roles, 'admin')) {
+      if (allows(roles, 'reports.current')) {
         return [];
       }
       return [
-        'Performance reports are not available yet. Reps and team leads will see them four weeks behind.',
+        'Aggregate performance includes completed reporting weeks that are at least four weeks old. Your own deals stay available immediately.',
       ];
     case 'profit-loss':
       return [];

@@ -92,6 +92,8 @@ const page = fs.readFileSync(new URL('../../../../web/src/pages/ProfitLoss.tsx',
 const app = fs.readFileSync(new URL('../../../../web/src/App.tsx', import.meta.url), 'utf8');
 const nav = fs.readFileSync(new URL('../../../../web/src/components/Layout.tsx', import.meta.url), 'utf8');
 assert.equal(SHOW_PL_DEMO_ASSUMPTION.includes('Paid in Full'), true);
+assert.equal(SHOW_PL_DEMO_ASSUMPTION.includes('original seminar'), true);
+assert.equal(SHOW_PL_DEMO_ASSUMPTION.includes('Written sales are not added'), true);
 assert.equal(SHOW_PL_NO_DOUBLE_COUNT.includes('Weekly expense submissions'), true);
 assert.equal(page.includes(SHOW_PL_DEMO_ASSUMPTION), false);
 assert.equal(page.includes(SHOW_PL_NO_DOUBLE_COUNT), false);
