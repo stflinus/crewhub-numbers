@@ -80,7 +80,7 @@ function deal(account, full) {
   const row = {
     deal_id: account.id, booking_id: account.booking, show_name: 'Fixture show', show_code: 'YES',
     client_given_name: 'Sample', client_family_name: 'Client', client_email: 'sample@example.test', client_cell: '',
-    sale_price: '1200.00', confirmed_status: 'pending', appointment_conf_cxl: 'CONF', call_center_team: '',
+    sale_price: '1200.00', confirmed_status: 'canceled', appointment_conf_cxl: 'CONF', call_center_team: '',
     road_teams: 'North', assignee_ids: account.employee_code, assignee_names: full && account.role === 'admin' ? 'Fixture User' : null,
   };
   if (!full) return row;
@@ -91,6 +91,12 @@ function deal(account, full) {
     assignee_list: account.role === 'admin'
       ? [{ employee_id: account.employee_code, source_name: 'LINKED TOKEN' }]
       : [{ employee_id: account.employee_code }],
+    pop_nq_reason: '',
+    manifest_show_code: 'YES',
+    manifest_pop_nq_reason: '',
+    manifest_sale_price: '1200.00',
+    correction_status: null,
+    correction_change_reason: null,
   };
 }
 

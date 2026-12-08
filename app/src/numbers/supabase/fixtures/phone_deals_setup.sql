@@ -238,7 +238,7 @@ begin
       and tour.client_given_name = 'Sample'
       and tour.client_family_name = 'Visible'
       and tour.client_email = 'sample.visible@example.com'
-      and deal.confirmed_status = 'pending'
+      and deal.confirmed_status = 'canceled'
       and deal.sale_price = 1200.00
       and assigned.resolution = 'resolved'
       and employee.employee_id = rep_employee_id
@@ -263,7 +263,7 @@ begin
       and tour.client_given_name = 'Sample'
       and tour.client_family_name = 'Hidden'
       and tour.client_email = 'sample.hidden@example.com'
-      and deal.confirmed_status = 'pending'
+      and deal.confirmed_status = 'canceled'
       and deal.sale_price = 800.00
       and assigned.resolution = 'resolved'
       and employee.employee_id = hidden_employee_id

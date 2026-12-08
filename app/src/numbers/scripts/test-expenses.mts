@@ -29,6 +29,7 @@ import {
   reimbursementRowField,
 } from '../lib/reimbursement-pdf.ts';
 import { reimbursementViewerHtml, reimbursementViewerScript } from '../lib/reimbursement-viewer.ts';
+import { cloudflarePagesRoute, cloudflareResponseHeaders } from './cloudflare-pages-headers.ts';
 import {
   EXPENSE_RULES,
   EXPENSE_UNRESOLVED_RULES,
@@ -613,6 +614,62 @@ assert.equal(headers.includes("frame-ancestors 'none'"), true);
 assert.equal(headers.includes("frame-ancestors 'self'"), true);
 assert.equal(headers.includes('X-Frame-Options: DENY'), true);
 assert.equal(headers.includes('X-Frame-Options: SAMEORIGIN'), true);
+assert.equal(headers.includes('! Content-Security-Policy'), true);
+assert.equal(headers.includes('! X-Frame-Options'), true);
+const joinedViewer = `
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+/reimbursement-viewer.html
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+`;
+const joined = cloudflareResponseHeaders(joinedViewer, '/reimbursement-viewer.html');
+assert.equal(joined.get('content-security-policy'), "frame-ancestors 'none', frame-ancestors 'self'");
+assert.equal(joined.get('x-frame-options'), 'DENY, SAMEORIGIN');
+const detachedTooEarly = `
+/reimbursement-viewer
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+`;
+const early = cloudflareResponseHeaders(detachedTooEarly, '/reimbursement-viewer');
+assert.equal(early.get('content-security-policy'), "frame-ancestors 'self', frame-ancestors 'none'");
+assert.equal(early.get('x-frame-options'), 'SAMEORIGIN, DENY');
+const viewerPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+for (const viewerPath of ['/reimbursement-viewer.html', '/reimbursement-viewer']) {
+  const viewerHeaders = cloudflareResponseHeaders(headers, viewerPath);
+  assert.equal(viewerHeaders.get('content-security-policy'), viewerPolicy);
+  assert.equal(viewerHeaders.get('x-frame-options'), 'SAMEORIGIN');
+  assert.equal(viewerHeaders.get('x-content-type-options'), 'nosniff');
+  assert.equal(viewerHeaders.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.equal(viewerHeaders.get('permissions-policy'), 'camera=(), microphone=(), geolocation=()');
+  assert.equal(viewerHeaders.get('strict-transport-security'), 'max-age=31536000; includeSubDomains');
+  assert.equal(viewerHeaders.get('cache-control'), 'no-cache');
+}
+const appHeaders = cloudflareResponseHeaders(headers, '/expenses');
+assert.equal(appHeaders.get('x-frame-options'), 'DENY');
+assert.equal(appHeaders.get('content-security-policy')?.includes("frame-ancestors 'none'"), true);
+assert.equal(appHeaders.get('content-security-policy')?.includes("frame-ancestors 'self'"), false);
+assert.equal(appHeaders.get('content-security-policy')?.includes("script-src 'self' 'unsafe-inline'"), false);
+const scriptHeaders = cloudflareResponseHeaders(headers, '/reimbursement-viewer.js');
+assert.equal(scriptHeaders.get('x-frame-options'), 'DENY');
+assert.equal(scriptHeaders.get('content-security-policy')?.includes("frame-ancestors 'none'"), true);
+assert.equal(scriptHeaders.get('content-security-policy')?.includes("frame-ancestors 'self'"), false);
+assert.equal(scriptHeaders.get('content-type'), 'text/javascript; charset=utf-8');
+const assetHeaders = cloudflareResponseHeaders(headers, '/assets/index.js');
+assert.equal(assetHeaders.get('cache-control'), 'public, max-age=31536000, immutable');
+assert.equal(assetHeaders.get('x-frame-options'), 'DENY');
+const pagesAssets = ['/index.html', '/reimbursement-viewer.html', '/reimbursement-viewer.js', '/assets/index.js'];
+assert.deepEqual(cloudflarePagesRoute('/reimbursement-viewer.html', pagesAssets), { status: 308, location: '/reimbursement-viewer' });
+assert.deepEqual(cloudflarePagesRoute('/reimbursement-viewer', pagesAssets), { status: 200, location: null });
+assert.deepEqual(cloudflarePagesRoute('/about/index.html', ['/about/index.html']), { status: 308, location: '/about/' });
+assert.deepEqual(cloudflarePagesRoute('/expenses', pagesAssets), { status: 200, location: null });
+assert.deepEqual(cloudflarePagesRoute('/missing.js', [...pagesAssets, '/404.html']), { status: 404, location: null });
 const nativeEditor = fs.readFileSync(new URL('../components/expense-pdf-editor.tsx', import.meta.url), 'utf8');
 assert.equal(nativeEditor.includes('source={{ html: channel.html'), true);
 const pdfMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204120000_expense_form_pdf.sql', import.meta.url), 'utf8');

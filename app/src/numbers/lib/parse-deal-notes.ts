@@ -11,7 +11,7 @@ export type NoteDeal = {
   dealId: string;
   bookingId: string;
   showName: string;
-  confirmedStatus: 'pending' | 'paid_in_full' | 'canceled';
+  confirmedStatus: 'paid_in_full' | 'canceled';
 };
 
 export type DealNotePayload =
@@ -22,7 +22,7 @@ export type NoteDealPayload =
   | { status: 'ready'; rows: NoteDeal[] }
   | { status: 'invalid' };
 
-const statuses: readonly NoteDeal['confirmedStatus'][] = ['pending', 'paid_in_full', 'canceled'];
+const statuses: readonly NoteDeal['confirmedStatus'][] = ['paid_in_full', 'canceled'];
 
 function textValue(value: unknown): string | undefined {
   if (typeof value !== 'string') {

@@ -22,8 +22,6 @@ export type MetricGroup = {
   untimedPaidSales: Rational;
   canceledDeals: Rational;
   canceledSales: Rational;
-  pendingDeals: Rational;
-  pendingSales: Rational;
 };
 
 export type UnavailableMetric = {
@@ -86,7 +84,7 @@ export type ReportPayment = {
   spreadsheetId: string;
   sheetId: number;
   bookingId: string;
-  status: 'pending' | 'paid_in_full' | 'canceled';
+  status: 'paid_in_full' | 'canceled';
   saleCents: number;
   paidAt: string | null;
 };
@@ -117,8 +115,6 @@ export type ShowReport = {
     untimedPaidSalesCents: number;
     canceledDeals: number;
     canceledSalesCents: number;
-    pendingDeals: number;
-    pendingSalesCents: number;
   };
   officeStatus: 'ready' | 'unavailable';
   selected: MetricGroup;
@@ -293,8 +289,6 @@ function emptyGroup(): MetricGroup {
     untimedPaidSales: integer,
     canceledDeals: integer,
     canceledSales: integer,
-    pendingDeals: integer,
-    pendingSales: integer,
   };
 }
 
@@ -307,8 +301,6 @@ type PaidCredit = {
   untimedPaidSales: Rational;
   canceledDeals: Rational;
   canceledSales: Rational;
-  pendingDeals: Rational;
-  pendingSales: Rational;
 };
 
 const noPaid: PaidCredit = {
@@ -320,8 +312,6 @@ const noPaid: PaidCredit = {
   untimedPaidSales: integer,
   canceledDeals: integer,
   canceledSales: integer,
-  pendingDeals: integer,
-  pendingSales: integer,
 };
 
 function addMetric(
@@ -350,8 +340,6 @@ function addMetric(
     untimedPaidSales: addRational(group.untimedPaidSales, paid.untimedPaidSales),
     canceledDeals: addRational(group.canceledDeals, paid.canceledDeals),
     canceledSales: addRational(group.canceledSales, paid.canceledSales),
-    pendingDeals: addRational(group.pendingDeals, paid.pendingDeals),
-    pendingSales: addRational(group.pendingSales, paid.pendingSales),
   };
   if (showCode === 'YES') {
     next.yesTours = addRational(group.yesTours, tours);
@@ -879,8 +867,6 @@ export function buildShowReport(input: {
   let untimedPaidSalesCents = 0;
   let canceledDeals = 0;
   let canceledSalesCents = 0;
-  let pendingDeals = 0;
-  let pendingSalesCents = 0;
   let selected = emptyGroup();
   const officeStatus = input.officeStatus ?? (input.payments === undefined ? 'unavailable' : 'ready');
   const officePayments = officeStatus === 'ready' ? (input.payments ?? []) : [];
@@ -994,7 +980,7 @@ export function buildShowReport(input: {
             salesCents: 0,
           });
         }
-      } else if (payment.status === 'canceled') {
+      } else {
         rowStatus = {
           ...noPaid,
           canceledDeals: dealShare,
@@ -1002,21 +988,13 @@ export function buildShowReport(input: {
         };
         canceledDeals += 1;
         canceledSalesCents += payment.saleCents;
-      } else {
-        rowStatus = {
-          ...noPaid,
-          pendingDeals: dealShare,
-          pendingSales: reduceRational(payment.saleCents, 1),
-        };
-        pendingDeals += 1;
-        pendingSalesCents += payment.saleCents;
       }
       if (payment.status !== 'paid_in_full' && price !== payment.saleCents) {
         exceptions.push({
           sourceRow: record.sourceRow,
           bookingId: record.bookingId,
           sheetId: record.sheetId,
-          reason: 'The office sale price differs from the written sale price. Pending and canceled amounts stay separate from written sales.',
+          reason: 'The office sale price differs from the written sale price. Canceled amounts stay separate from written sales.',
           salesCents: 0,
         });
       }
@@ -1035,8 +1013,6 @@ export function buildShowReport(input: {
         untimedPaidSales: scale(rowStatus.untimedPaidSales),
         canceledDeals: scale(rowStatus.canceledDeals),
         canceledSales: scale(rowStatus.canceledSales),
-        pendingDeals: scale(rowStatus.pendingDeals),
-        pendingSales: scale(rowStatus.pendingSales),
       };
     };
 
@@ -1218,8 +1194,6 @@ export function buildShowReport(input: {
       untimedPaidSalesCents,
       canceledDeals,
       canceledSalesCents,
-      pendingDeals,
-      pendingSalesCents,
     },
     officeStatus,
     selected,

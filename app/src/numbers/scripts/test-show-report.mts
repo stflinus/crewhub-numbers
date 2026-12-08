@@ -1190,7 +1190,7 @@ const seminarRow = {
   showStart: '2026-11-18',
   showEnd: '2026-11-19',
 };
-function paidReport(paidAt: string | null, extra: { saleCents?: number; status?: 'pending' | 'paid_in_full' | 'canceled' } = {}) {
+function paidReport(paidAt: string | null, extra: { saleCents?: number; status?: 'paid_in_full' | 'canceled' } = {}) {
   return buildShowReport({
     records: [seminarRow],
     mappings: [],
@@ -1268,15 +1268,14 @@ const differentPrice = paidReport('2026-11-20T22:00:00.000Z', { saleCents: 9000 
 assert.equal(differentPrice.reconciliation.salesCents, 10000);
 assert.equal(differentPrice.reconciliation.paidSalesCents, 9000);
 assert.equal(differentPrice.exceptions.some((exception) => exception.reason.includes('stay separate')), true);
-const pendingOnly = paidReport(null, { status: 'pending' });
-assert.equal(pendingOnly.reconciliation.paidDeals, 0);
-assert.equal(pendingOnly.reconciliation.pendingDeals, 1);
-assert.equal(pendingOnly.reconciliation.pendingSalesCents, 10000);
-assert.equal(pendingOnly.reconciliation.canceledDeals, 0);
-assert.equal(pendingOnly.officeStatus, 'ready');
-assert.equal(cancellationPercentage(pendingOnly.selected), '0.00%');
-assert.equal(averageConfirmedPaidSale(pendingOnly.selected), null);
-assert.equal(pendingOnly.reconciliation.salesCents, 10000);
+const canceledOnly = paidReport(null, { status: 'canceled' });
+assert.equal(canceledOnly.reconciliation.paidDeals, 0);
+assert.equal(canceledOnly.reconciliation.canceledDeals, 1);
+assert.equal(canceledOnly.reconciliation.canceledSalesCents, 10000);
+assert.equal(canceledOnly.officeStatus, 'ready');
+assert.equal(cancellationPercentage(canceledOnly.selected), '100.00%');
+assert.equal(averageConfirmedPaidSale(canceledOnly.selected), null);
+assert.equal(canceledOnly.reconciliation.salesCents, 10000);
 const roleReport = buildShowReport({
   records: [seminarRow],
   mappings: [],
@@ -1316,7 +1315,7 @@ const numericPrice = interpretPaymentConfirmations([{
   spreadsheet_id: 'sheet-aaaa',
   sheet_id: 11,
   booking_id: 'B-1',
-  confirmed_status: 'pending',
+  confirmed_status: 'canceled',
   sale_price: 7354.76,
   paid_in_full_at: null,
   confirmed_by_code: null,
@@ -1352,9 +1351,11 @@ assert.equal(officeMetric('unavailable', '$0.00'), OFFICE_STATUS_UNAVAILABLE);
 assert.equal(officeMetric('ready', '$0.00'), '$0.00');
 const webReport = fs.readFileSync(new URL('../../../../web/src/pages/Reports.tsx', import.meta.url), 'utf8');
 assert.equal(webReport.includes('Canceled deals'), true);
+assert.equal(webReport.includes('Pending deals'), false);
 assert.equal(webReport.includes('YES tour reasons'), true);
 assert.equal(webReport.includes('Not in this report'), true);
 assert.equal(reportUi.includes('Canceled deals'), true);
+assert.equal(reportUi.includes('Pending deals'), false);
 assert.equal(reportUi.includes('YES tour reasons'), true);
 assert.equal(reportUi.includes('Pending count'), false);
 
@@ -1368,7 +1369,6 @@ const omittedStatus = buildShowReport({
 });
 assert.equal(omittedStatus.officeStatus, 'unavailable');
 assert.equal(omittedStatus.reconciliation.paidDeals, 0);
-assert.equal(omittedStatus.reconciliation.pendingDeals, 0);
 assert.equal(omittedStatus.reconciliation.canceledDeals, 0);
 const emptyReady = buildShowReport({
   records: [],
@@ -1380,8 +1380,6 @@ const emptyReady = buildShowReport({
   payments: [],
 });
 assert.equal(emptyReady.officeStatus, 'ready');
-assert.equal(emptyReady.reconciliation.pendingDeals, 0);
-assert.equal(emptyReady.reconciliation.pendingSalesCents, 0);
 assert.equal(emptyReady.reconciliation.canceledDeals, 0);
 assert.equal(emptyReady.reconciliation.canceledSalesCents, 0);
 assert.equal(cancellationPercentage(emptyReady.selected), null);
@@ -1399,11 +1397,9 @@ const canceledSplit = buildShowReport({
 assert.equal(canceledSplit.reconciliation.canceledDeals, 1);
 assert.equal(canceledSplit.reconciliation.canceledSalesCents, 10000);
 assert.equal(canceledSplit.reconciliation.paidDeals, 0);
-assert.equal(canceledSplit.reconciliation.pendingDeals, 0);
 assert.deepEqual(canceledSplit.selected.canceledDeals, { n: 1, d: 2 });
 assert.deepEqual(canceledSplit.selected.canceledSales, { n: 5000, d: 1 });
 assert.deepEqual(canceledSplit.selected.paidDeals, { n: 0, d: 1 });
-assert.deepEqual(canceledSplit.selected.pendingDeals, { n: 0, d: 1 });
 assert.equal(cancellationPercentage(canceledSplit.selected), '100.00%');
 assert.equal(canceledSplit.reconciliation.salesCents, 10000);
 
@@ -1419,7 +1415,7 @@ const statusPayments = statusRows.map((row, index) => ({
   spreadsheetId: 'sheet-aaaa',
   sheetId: 11,
   bookingId: row.bookingId,
-  status: (index < 5 ? 'paid_in_full' : index < 8 ? 'canceled' : 'pending') as 'paid_in_full' | 'canceled' | 'pending',
+  status: (index < 5 ? 'paid_in_full' : 'canceled') as 'paid_in_full' | 'canceled',
   saleCents: 10000,
   paidAt: index < 5 ? '2026-11-20T22:00:00.000Z' : null,
 }));
@@ -1434,12 +1430,10 @@ const statusMix = buildShowReport({
 });
 assert.equal(statusMix.reconciliation.deals, 10);
 assert.equal(statusMix.reconciliation.paidDeals, 5);
-assert.equal(statusMix.reconciliation.canceledDeals, 3);
-assert.equal(statusMix.reconciliation.pendingDeals, 2);
-assert.equal(statusMix.reconciliation.canceledSalesCents, 30000);
-assert.equal(statusMix.reconciliation.pendingSalesCents, 20000);
+assert.equal(statusMix.reconciliation.canceledDeals, 5);
+assert.equal(statusMix.reconciliation.canceledSalesCents, 50000);
 assert.equal(statusMix.reconciliation.salesCents, 100000);
-assert.equal(cancellationPercentage(statusMix.selected), '30.00%');
+assert.equal(cancellationPercentage(statusMix.selected), '50.00%');
 assert.deepEqual(averageConfirmedPaidSale(statusMix.selected), { n: 10000, d: 1 });
 
 const duplicateBooking = buildShowReport({
@@ -1456,7 +1450,6 @@ const duplicateBooking = buildShowReport({
 });
 assert.equal(duplicateBooking.reconciliation.deals, 2);
 assert.equal(duplicateBooking.reconciliation.paidDeals, 1);
-assert.equal(duplicateBooking.reconciliation.pendingDeals, 0);
 assert.equal(duplicateBooking.reconciliation.canceledDeals, 0);
 
 const conflictedStatus = buildShowReport({
@@ -1467,11 +1460,10 @@ const conflictedStatus = buildShowReport({
   outsideColumnRows: [],
   coverage: null,
   payments: [
-    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' },
     { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null },
   ],
 });
-assert.equal(conflictedStatus.reconciliation.pendingDeals, 0);
 assert.equal(conflictedStatus.reconciliation.canceledDeals, 0);
 assert.equal(conflictedStatus.reconciliation.paidDeals, 0);
 
@@ -1487,13 +1479,13 @@ const roadTeam = buildShowReport({
   outsideColumnRows: [],
   coverage: null,
   payments: [
-    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
-    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-2', status: 'pending', saleCents: 4000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-2', status: 'canceled', saleCents: 4000, paidAt: null },
   ],
 });
-assert.deepEqual(roadTeam.selected.pendingDeals, { n: 1, d: 2 });
-assert.deepEqual(roadTeam.selected.pendingSales, { n: 5000, d: 1 });
-assert.equal(roadTeam.reconciliation.pendingDeals, 2);
+assert.deepEqual(roadTeam.selected.canceledDeals, { n: 1, d: 2 });
+assert.deepEqual(roadTeam.selected.canceledSales, { n: 5000, d: 1 });
+assert.equal(roadTeam.reconciliation.canceledDeals, 2);
 
 const outsideYear = buildShowReport({
   records: [
@@ -1509,11 +1501,10 @@ const outsideYear = buildShowReport({
   coverage: snapshotCoverage,
   payments: [
     { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'OLD', status: 'canceled', saleCents: 10000, paidAt: null },
-    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null },
   ],
 });
-assert.equal(outsideYear.reconciliation.canceledDeals, 0);
-assert.equal(outsideYear.reconciliation.pendingDeals, 1);
+assert.equal(outsideYear.reconciliation.canceledDeals, 1);
 assert.equal(outsideYear.reconciliation.deals, 1);
 
 const presenterFiltered = buildShowReport({
@@ -1538,9 +1529,9 @@ const directorFiltered = buildShowReport({
   coverage: null,
   headers: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: 'Ada', headerNote: null, headerInspected: true }],
   director: 'Noah',
-  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null }],
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null }],
 });
-assert.equal(directorFiltered.reconciliation.pendingDeals, 0);
+assert.equal(directorFiltered.reconciliation.canceledDeals, 0);
 assert.equal(directorFiltered.reconciliation.deals, 0);
 
 function reasonRow(input: { sourceRow: number; bookingId: string; showCode: string; team: string; reason: string | null; presenter: string }) {

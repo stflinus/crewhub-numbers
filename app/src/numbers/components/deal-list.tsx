@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { dealAssigneeView, type AppScreen } from '../lib/access';
+import { dealAssigneeView, directoryView, type AppScreen } from '../lib/access';
 import { useEmployeeSession } from '../lib/employee-session';
 import { importManifestDeals } from '../lib/import-manifest-deals';
 import { clearedDealFilters, matchingDeals, type DealFilters } from '../lib/filter-deals';
@@ -9,6 +9,7 @@ import { loadDeals } from '../lib/load-deals';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { paymentConfirmationText, type PaymentConfirmation } from '../lib/payment-confirmations';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-deals';
+import { DealCorrectionEditor } from './deal-correction-editor';
 import { DealFiltersBar } from './deal-filters';
 import { DealNotes } from './deal-notes';
 import { DealStatusControl } from './deal-status';
@@ -40,10 +41,12 @@ function DealBlock({
   confirmation,
   deal,
   onStatus,
+  correction,
 }: {
   deal: DealRow;
   confirmation?: PaymentConfirmation;
   onStatus?: (dealId: string, status: DealStatus) => void;
+  correction?: { view: 'ids' | 'names'; isFinalApprover: boolean; onChanged: () => void };
 }) {
   const client = [deal.clientGivenName, deal.clientFamilyName].filter((part) => part !== '').join(' ');
   return (
@@ -72,6 +75,14 @@ function DealBlock({
           status={deal.confirmedStatus}
         />
       ) : null}
+      {correction ? (
+        <DealCorrectionEditor
+          deal={deal}
+          isFinalApprover={correction.isFinalApprover}
+          onChanged={correction.onChanged}
+          view={correction.view}
+        />
+      ) : null}
       {line('Appointment CONF/CXL', deal.appointmentConfCxl)}
       {line('Road team', deal.roadTeams)}
       {line('Reps', deal.assigneeNames ?? deal.assigneeIds)}
@@ -92,6 +103,8 @@ export function DealList({ source }: { source: DealSource }) {
   const [importMessage, setImportMessage] = useState('');
   const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
   const isAdmin = session.roles.includes('admin');
+  const isFinalApprover = session.roles.includes('final_approver');
+  const peopleView = directoryView(session.roles) ?? 'ids';
   const loadKey = `${session.accountId ?? ''}:${source}:${view}:${reloadToken}`;
   const state: DealState = loaded?.key === loadKey ? loaded.state : { status: 'loading' };
 
@@ -118,6 +131,17 @@ export function DealList({ source }: { source: DealSource }) {
       cancelled = true;
     };
   }, [source, view, reloadToken, session.accountId]);
+
+  /** Reloads the list in place after an office correction so the open editor keeps its place. */
+  function refreshDeals() {
+    if (!session.accountId) return;
+    const key = loadKey;
+    void loadDeals(source, view).then((result) => {
+      if (result.state === 'ready') {
+        setLoaded({ key, state: { status: 'ready', rows: result.rows } });
+      }
+    });
+  }
 
   async function importWrittenDeals() {
     if (!isAdmin || importing) {
@@ -188,7 +212,7 @@ export function DealList({ source }: { source: DealSource }) {
     >
       <Text style={styles.note}>
         {source === 'all-deals'
-          ? 'Support and admin can set Pending, Paid in Full, or Canceled. The change is stored immediately and does not need approval.'
+          ? 'Support and admin can set Paid in Full or Canceled. The change is stored immediately and does not need approval.'
           : 'Deal status is shown here. Only support and admin can change a deal.'}
       </Text>
       {source === 'all-deals' && isAdmin ? (
@@ -209,7 +233,7 @@ export function DealList({ source }: { source: DealSource }) {
           />
           <Text style={styles.detail}>Office status</Text>
           <View style={styles.statusRow}>
-            {(['all', 'pending', 'paid_in_full', 'canceled'] as const).map((status) => (
+            {(['all', 'paid_in_full', 'canceled'] as const).map((status) => (
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ selected: officeStatus === status }}
@@ -236,6 +260,11 @@ export function DealList({ source }: { source: DealSource }) {
           <View key={deal.dealId} style={shown ? undefined : styles.hidden}>
             <DealBlock
               confirmation={confirmations.find((row) => row.dealId === deal.dealId)}
+              correction={
+                source === 'all-deals'
+                  ? { view: peopleView, isFinalApprover, onChanged: refreshDeals }
+                  : undefined
+              }
               deal={deal}
               onStatus={
                 source === 'all-deals'

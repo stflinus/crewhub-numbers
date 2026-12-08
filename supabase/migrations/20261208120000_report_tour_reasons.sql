@@ -1,7 +1,7 @@
 -- Store the manifest POP/NQ reason on each saved report row.
 -- Null means that snapshot was published before the cell was kept.
 -- An empty string means the cell was read and blank.
--- Office Pending, Paid in Full, and Canceled stay on deals and are not copied here.
+-- Office Paid in Full and Canceled stay on deals and are not copied here.
 -- The Monday manifest sync is unchanged. Opening a report still does not read Google Sheets.
 
 alter table public.report_snapshot_rows

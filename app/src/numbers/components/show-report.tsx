@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { loadActiveDealOfficeCorrections } from '../lib/load-deal-corrections';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { loadConfirmedRoadTeams } from '../lib/load-report-teams';
 import { loadReportSnapshot, syncReportSnapshot } from '../lib/load-report-snapshot';
 import { reportPayments } from '../lib/payment-confirmations';
 import {
+  applyOfficeCorrectionsToSnapshot,
   parseReportShowKey,
   reportHeaders,
   reportRecords,
@@ -62,6 +64,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const [payments, setPayments] = useState<ReportPayment[]>([]);
   const [officeStatus, setOfficeStatus] = useState<'ready' | 'unavailable'>('unavailable');
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const [correctionMessage, setCorrectionMessage] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -69,6 +72,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   function applyLoad(
     snapshot: Awaited<ReturnType<typeof loadReportSnapshot>>,
     teams: Awaited<ReturnType<typeof loadConfirmedRoadTeams>>,
+    corrections: Awaited<ReturnType<typeof loadActiveDealOfficeCorrections>>,
   ) {
     if (snapshot.state === 'error') {
       setState({
@@ -91,7 +95,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     }
     setState({
       status: 'ready',
-      snapshot: snapshot.snapshot,
+      snapshot: corrections.state === 'ready' ? applyOfficeCorrectionsToSnapshot(snapshot.snapshot, corrections.rows) : snapshot.snapshot,
       teams: teams.state === 'ready' ? teams.teams : [],
       teamsUnavailable: teams.state === 'unavailable',
     });
@@ -99,9 +103,10 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations()]).then(([snapshot, teams, confirmations]) => {
+    void Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations(), loadActiveDealOfficeCorrections()]).then(([snapshot, teams, confirmations, corrections]) => {
       if (!cancelled) {
-        applyLoad(snapshot, teams);
+        applyLoad(snapshot, teams, corrections);
+        setCorrectionMessage(corrections.state === 'ready' ? null : 'Office corrections could not be loaded. Report numbers show the saved manifest values.');
         if (confirmations.state === 'ready') {
           setPayments(reportPayments(confirmations.rows));
           setOfficeStatus('ready');
@@ -109,7 +114,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         } else {
           setPayments([]);
           setOfficeStatus('unavailable');
-          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid, pending, and canceled amounts are omitted.');
+          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid and canceled amounts are omitted.');
         }
       }
     });
@@ -122,8 +127,9 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     setSyncing(true);
     setSyncMessage(null);
     const result = await syncReportSnapshot();
-    const [snapshot, teams, confirmations] = await Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations()]);
-    applyLoad(snapshot, teams);
+    const [snapshot, teams, confirmations, corrections] = await Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations(), loadActiveDealOfficeCorrections()]);
+    applyLoad(snapshot, teams, corrections);
+    setCorrectionMessage(corrections.state === 'ready' ? null : 'Office corrections could not be loaded. Report numbers show the saved manifest values.');
     if (confirmations.state === 'ready') {
       setPayments(reportPayments(confirmations.rows));
       setOfficeStatus('ready');
@@ -131,7 +137,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     } else {
       setPayments([]);
       setOfficeStatus('unavailable');
-      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid, pending, and canceled amounts are omitted.');
+      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid and canceled amounts are omitted.');
     }
     setSyncMessage(result.state === 'ready' ? 'The saved report was updated.' : result.message);
     setSyncing(false);
@@ -312,6 +318,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
       />
       <Text style={styles.note}>{CONFIRMED_PAID_NOTE}</Text>
       {paymentMessage ? <Text style={styles.note}>{paymentMessage}</Text> : null}
+      {correctionMessage ? <Text style={styles.note}>{correctionMessage}</Text> : null}
       <Text style={styles.heading}>{title}</Text>
       {showSelection === 'ytd' ? (
         <Text style={styles.note}>
@@ -350,8 +357,6 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
           <Metric label="Canceled deals" value={officeMetric(report.officeStatus, String(report.reconciliation.canceledDeals))} />
           <Metric label="Canceled sales" value={officeMetric(report.officeStatus, formatCents(report.reconciliation.canceledSalesCents))} />
           <Metric label="Cancellation percentage" value={officeMetric(report.officeStatus, report.reconciliation.deals === 0 ? 'Unavailable. No written deals.' : formatPercent({ n: report.reconciliation.canceledDeals, d: 1 }, { n: report.reconciliation.deals, d: 1 }))} />
-          <Metric label="Pending deals" value={officeMetric(report.officeStatus, String(report.reconciliation.pendingDeals))} />
-          <Metric label="Pending sales" value={officeMetric(report.officeStatus, formatCents(report.reconciliation.pendingSalesCents))} />
           <Metric label="Average confirmed paid sale" value={officeMetric(report.officeStatus, report.reconciliation.paidDeals === 0 ? 'Unavailable. No confirmed paid deals.' : formatRationalCents(reduceRational(report.reconciliation.paidSalesCents, report.reconciliation.paidDeals)))} />
           <Metric label="Allocated sales" value={formatCents(report.reconciliation.allocatedSalesCents)} />
           <Metric label="Unallocated sales" value={formatCents(report.reconciliation.unallocatedSalesCents)} />
@@ -364,9 +369,8 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
           <Text style={styles.note}>
             Close percentage = written deal credit ÷ tour credit for that category. Confirmed paid sales are not added
             to that percentage. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷
-            written deal credit. Cancellation percentage = canceled deal credit ÷ written deal credit. Pending sales
-            include only office Pending deals. Canceled deals are not pending and are not confirmed paid. Average
-            confirmed paid sale = confirmed paid sales ÷ confirmed paid deal credit.
+            written deal credit. Cancellation percentage = canceled deal credit ÷ written deal credit. Canceled deals
+            are not confirmed paid. Average confirmed paid sale = confirmed paid sales ÷ confirmed paid deal credit.
           </Text>
           <Text style={styles.subheading}>Data exceptions</Text>
           {report.exceptions.length === 0 ? (
@@ -456,8 +460,6 @@ function GroupMetrics({ group, officeStatus }: { group: MetricGroup; officeStatu
       <Metric label="Canceled deals" value={officeMetric(officeStatus, formatRational(group.canceledDeals))} />
       <Metric label="Canceled sales" value={officeMetric(officeStatus, formatRationalCents(group.canceledSales))} />
       <Metric label="Cancellation percentage" value={officeMetric(officeStatus, cancellation ?? 'Unavailable. No written deals.')} />
-      <Metric label="Pending deals" value={officeMetric(officeStatus, formatRational(group.pendingDeals))} />
-      <Metric label="Pending sales" value={officeMetric(officeStatus, formatRationalCents(group.pendingSales))} />
       <Metric label="Average confirmed paid sale" value={officeMetric(officeStatus, paidAverage === null ? 'Unavailable. No confirmed paid deals.' : formatRationalCents(paidAverage))} />
       <Metric
         label="Close percentage, all attended"

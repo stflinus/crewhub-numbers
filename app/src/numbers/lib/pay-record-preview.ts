@@ -127,7 +127,7 @@ export function buildPayRecords(
 export type PeriodPayment = {
   sheetId: number;
   bookingId: string;
-  status: 'pending' | 'paid_in_full' | 'canceled';
+  status: 'paid_in_full' | 'canceled';
   paidAt: string | null;
 };
 

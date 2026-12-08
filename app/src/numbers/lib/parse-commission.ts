@@ -21,7 +21,7 @@ export type CommissionReview = {
   showName: string;
   showCode: string;
   salePrice: string;
-  confirmedStatus: 'pending' | 'paid_in_full' | 'canceled';
+  confirmedStatus: 'paid_in_full' | 'canceled';
   deedList: string;
   creditCardPreauthorization: boolean | null;
   checkOvernightedBeforeFriday: boolean | null;
@@ -298,7 +298,7 @@ export function interpretCommissionReview(data: unknown): CommissionPayload<Comm
       !salePrice ||
       !/^\d+\.\d{2}$/.test(salePrice) ||
       Number(salePrice) <= 0 ||
-      (confirmedStatus !== 'pending' && confirmedStatus !== 'paid_in_full' && confirmedStatus !== 'canceled') ||
+      (confirmedStatus !== 'paid_in_full' && confirmedStatus !== 'canceled') ||
       deedList === undefined ||
       card === undefined ||
       overnight === undefined ||

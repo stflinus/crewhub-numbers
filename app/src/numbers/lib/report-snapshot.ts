@@ -464,3 +464,52 @@ export function reportHeaders(snapshot: SavedReportSnapshot): ShowHeaderAssignme
     headerInspected: item.headerInspected,
   }));
 }
+
+/** The fields of an active office correction that change a report record. */
+export type OfficeCorrectionOverlay = {
+  spreadsheetId: string;
+  sheetId: number;
+  bookingId: string;
+  showCode: string;
+  popNqReason: string;
+  salePrice: string;
+  salesmanText: string;
+};
+
+/**
+ * Replaces showCode, salePrice, salesman, and popNqReason on records that match an active
+ * office correction by spreadsheetId, sheetId, and bookingId. Other records are untouched.
+ * The input snapshot is not modified.
+ */
+export function applyOfficeCorrectionsToSnapshot(
+  snapshot: SavedReportSnapshot,
+  corrections: readonly OfficeCorrectionOverlay[],
+): SavedReportSnapshot {
+  if (corrections.length === 0) {
+    return snapshot;
+  }
+  const byRecord = new Map<string, OfficeCorrectionOverlay>();
+  for (const correction of corrections) {
+    byRecord.set(`${reportShowKey(correction.spreadsheetId, correction.sheetId)}\n${correction.bookingId}`, correction);
+  }
+  return {
+    ...snapshot,
+    shows: snapshot.shows.map((item) => ({
+      ...item,
+      entries: item.entries.map((entry) => {
+        const correction = byRecord.get(`${reportShowKey(item.spreadsheetId, item.sheetId)}\n${entry.bookingId}`);
+        if (!correction) {
+          return entry;
+        }
+        return {
+          ...entry,
+          showCode: correction.showCode,
+          salePrice: correction.salePrice,
+          salesman: correction.salesmanText,
+          popNqReason: correction.popNqReason,
+          tourReasonCaptured: true,
+        };
+      }),
+    })),
+  };
+}

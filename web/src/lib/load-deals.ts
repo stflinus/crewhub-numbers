@@ -45,7 +45,7 @@ export async function loadAllDeals(view: 'ids' | 'names'): Promise<DealLoad> {
   }
 }
 
-/** Stores Pending, Paid in Full, or Canceled. The database records the signed-in employee. */
+/** Stores Paid in Full or Canceled. The database records the signed-in employee. */
 export async function updateDealStatus(dealId: string, status: DealStatus): Promise<DealStatusUpdate> {
   try {
     const { data, error } = await supabase.rpc('set_deal_status', {

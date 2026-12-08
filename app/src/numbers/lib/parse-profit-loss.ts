@@ -11,7 +11,7 @@ export const SHOW_EXPENSE_CATEGORIES = [
 export type ShowExpenseCategory = (typeof SHOW_EXPENSE_CATEGORIES)[number][0];
 
 export const SHOW_PL_DEMO_ASSUMPTION =
-  'Demo assumption: We Got Paid is the full sale price of each booking whose office status is Paid in Full. Each booking is counted once. Rep splits do not divide this amount. Pending and Canceled bookings are not included. A paid contract stays on the original seminar even when payment is confirmed later. Written sales are not added to this amount. Changing a deal’s office status updates this page immediately and does not require another manifest sync. This is not money collected from the manifest, and it does not approve pay.';
+  'Demo assumption: We Got Paid is the full sale price of each booking whose office status is Paid in Full. Each booking is counted once. Rep splits do not divide this amount. Canceled bookings are not included. A paid contract stays on the original seminar even when payment is confirmed later. Written sales are not added to this amount. Changing a deal’s office status updates this page immediately and does not require another manifest sync. This is not money collected from the manifest, and it does not approve pay.';
 
 export const SHOW_PL_NO_DOUBLE_COUNT =
   'These show expenses are entered here. Weekly expense submissions, travel records, and calculated commissions are not added to this total.';

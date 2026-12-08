@@ -1,4 +1,4 @@
-export type DealStatus = 'pending' | 'paid_in_full' | 'canceled';
+export type DealStatus = 'paid_in_full' | 'canceled';
 
 export type RoadTeamRef = {
   teamId: string;
@@ -9,6 +9,8 @@ export type AssigneeRef = {
   employeeId: string;
   sourceName: string | null;
 };
+
+export type DealCorrectionStatus = 'pending_reapproval' | 'first_approved' | 'final_approved';
 
 export type DealRow = {
   dealId: string;
@@ -34,13 +36,19 @@ export type DealRow = {
   callerName: string | null;
   bookingDate: string | null;
   sourceNotes: string | null;
+  popNqReason: string | null;
+  manifestShowCode: string | null;
+  manifestPopNqReason: string | null;
+  manifestSalePrice: string | null;
+  correctionStatus: DealCorrectionStatus | null;
+  correctionChangeReason: string | null;
 };
 
 export type DealPayload =
   | { status: 'ready'; rows: DealRow[] }
   | { status: 'invalid' };
 
-const statuses: readonly DealStatus[] = ['pending', 'paid_in_full', 'canceled'];
+const statuses: readonly DealStatus[] = ['paid_in_full', 'canceled'];
 
 function textValue(value: unknown): string | undefined {
   if (typeof value !== 'string') {
@@ -211,10 +219,23 @@ export function interpretDeals(
     let callerName: string | null = null;
     let bookingDate: string | null = null;
     let sourceNotes: string | null = null;
+    let popNqReason: string | null = null;
+    let manifestShowCode: string | null = null;
+    let manifestPopNqReason: string | null = null;
+    let manifestSalePrice: string | null = null;
+    let correctionStatus: DealCorrectionStatus | null = null;
+    let correctionChangeReason: string | null = null;
     let roadTeamList: RoadTeamRef[] | null;
     let assignees: AssigneeRef[];
     if (details === 'basic') {
-      if (clientDetailKeys.some((key) => key in row) || 'road_team_list' in row || 'assignee_list' in row) {
+      if (
+        clientDetailKeys.some((key) => key in row)
+        || 'road_team_list' in row
+        || 'assignee_list' in row
+        || 'pop_nq_reason' in row
+        || 'manifest_show_code' in row
+        || 'correction_status' in row
+      ) {
         return { status: 'invalid' };
       }
       roadTeamList = null;
@@ -251,6 +272,33 @@ export function interpretDeals(
       if (view === 'names' && assigneeNames === '' && assignees.length > 0) {
         return { status: 'invalid' };
       }
+      const reason = textValue(row.pop_nq_reason);
+      const manifestCode = textValue(row.manifest_show_code);
+      const manifestReason = textValue(row.manifest_pop_nq_reason);
+      const manifestSale = textValue(row.manifest_sale_price)?.trim();
+      const storedCorrection = row.correction_status;
+      const storedChangeReason = row.correction_change_reason;
+      if (
+        reason === undefined
+        || manifestCode === undefined
+        || manifestReason === undefined
+        || !manifestSale
+        || !/^\d+\.\d{2}$/.test(manifestSale)
+        || Number(manifestSale) <= 0
+        || !(storedCorrection === null || storedCorrection === 'pending_reapproval' || storedCorrection === 'first_approved' || storedCorrection === 'final_approved')
+        || !(storedChangeReason === null || typeof storedChangeReason === 'string')
+      ) {
+        return { status: 'invalid' };
+      }
+      if (storedCorrection !== null && (typeof storedChangeReason !== 'string' || storedChangeReason.trim() === '')) {
+        return { status: 'invalid' };
+      }
+      popNqReason = reason;
+      manifestShowCode = manifestCode;
+      manifestPopNqReason = manifestReason;
+      manifestSalePrice = manifestSale;
+      correctionStatus = storedCorrection;
+      correctionChangeReason = storedChangeReason === null ? null : storedChangeReason;
     }
     if (seen.has(dealId)) {
       return { status: 'invalid' };
@@ -280,6 +328,12 @@ export function interpretDeals(
       callerName,
       bookingDate,
       sourceNotes,
+      popNqReason,
+      manifestShowCode,
+      manifestPopNqReason,
+      manifestSalePrice,
+      correctionStatus,
+      correctionChangeReason,
     });
   }
   return { status: 'ready', rows };
@@ -314,8 +368,6 @@ export function interpretDealStatus(
 
 export function dealStatusLabel(status: DealStatus): string {
   switch (status) {
-    case 'pending':
-      return 'Pending';
     case 'paid_in_full':
       return 'Paid in Full';
     case 'canceled':

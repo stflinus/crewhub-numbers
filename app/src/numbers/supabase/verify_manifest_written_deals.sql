@@ -229,8 +229,8 @@ begin
   if (select count(*) from public.employees) is distinct from employee_count then
     raise exception 'An unmapped salesman created an employee';
   end if;
-  if (select confirmed_status::text from public.deals limit 1) is distinct from 'pending' then
-    raise exception 'A new manifest deal did not start Pending';
+  if (select confirmed_status::text from public.deals limit 1) is distinct from 'canceled' then
+    raise exception 'A new manifest deal did not start Canceled';
   end if;
   raise notice 'service_role import reconciled';
 

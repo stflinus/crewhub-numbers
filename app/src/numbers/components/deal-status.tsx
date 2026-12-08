@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { setDealStatus } from '../lib/set-deal-status';
 import { dealStatusLabel, type DealStatus } from '../lib/parse-deals';
 
-const choices: readonly DealStatus[] = ['pending', 'paid_in_full', 'canceled'];
+const choices: readonly DealStatus[] = ['paid_in_full', 'canceled'];
 
 function statusMessage(kind: 'network' | 'unavailable'): string {
   if (kind === 'network') {

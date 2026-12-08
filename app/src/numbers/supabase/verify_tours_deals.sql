@@ -534,7 +534,7 @@ begin
 
   if stored_name <> 'NQ'
     or stored_price <> 900
-    or stored_status <> 'pending'
+    or stored_status <> 'canceled'
     or stored_salesman <> 'Pat Unknown'
     or hold not like 'source_not_applied%missing_mapping%' then
     raise exception 'Invalid reimport changed the written deal: % % % % %',
@@ -1724,11 +1724,11 @@ begin
   select count(*) into note_count from public.deal_notes;
   select count(*) into override_count from public.tour_overrides;
 
-  if (select confirmed_status::text from public.deals where id = pop_deal) <> 'pending'
-    or (select confirmed_status::text from public.deals where id = new_deal) <> 'pending'
+  if (select confirmed_status::text from public.deals where id = pop_deal) <> 'canceled'
+    or (select confirmed_status::text from public.deals where id = new_deal) <> 'canceled'
     or note_count < 1
     or override_count <> 1 then
-    raise exception 'Status fixtures were not pending written deals';
+    raise exception 'Status fixtures were not canceled written deals';
   end if;
 
   perform set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
@@ -1836,10 +1836,17 @@ begin
       null;
   end;
   begin
-    perform public.set_deal_status('00000000-0000-4000-8000-000000000000', 'pending');
+    perform public.set_deal_status('00000000-0000-4000-8000-000000000000', 'canceled');
     raise exception 'A missing deal was changed';
   exception
     when insufficient_privilege then
+      null;
+  end;
+  begin
+    perform public.set_deal_status(pop_deal, 'pending');
+    raise exception 'Pending was stored';
+  exception
+    when data_exception then
       null;
   end;
   select changed.confirmed_status
@@ -1856,16 +1863,16 @@ begin
   end if;
   select changed.confirmed_status
   into stored
-  from public.set_deal_status(case_deal, 'pending') as changed;
-  if stored <> 'pending' then
-    raise exception 'Support could not store Pending';
+  from public.set_deal_status(case_deal, 'canceled') as changed;
+  if stored <> 'canceled' then
+    raise exception 'Support could not store Canceled';
   end if;
   reset role;
   perform set_config('request.jwt.claim.sub', '', true);
 
   if (select confirmed_status::text from public.deals where id = pop_deal) <> 'paid_in_full'
     or (select confirmed_status::text from public.deals where id = new_deal) <> 'canceled'
-    or (select confirmed_status::text from public.deals where id = case_deal) <> 'pending'
+    or (select confirmed_status::text from public.deals where id = case_deal) <> 'canceled'
     or (select sale_price from public.deals where id = pop_deal) <> pop_price
     or (select sale_price from public.deals where id = new_deal) <> new_price
     or (select created_at from public.deals where id = pop_deal) <> pop_created
@@ -2021,7 +2028,7 @@ begin
     raise exception 'Support who also holds rep lost road team ids';
   end if;
   begin
-    update public.deals set confirmed_status = 'pending' where id = four_deal;
+    update public.deals set confirmed_status = 'paid_in_full' where id = four_deal;
     raise exception 'A combined role updated deals directly';
   exception
     when insufficient_privilege then
@@ -2062,7 +2069,7 @@ begin
   perform set_config('request.jwt.claim.sub', '77777777-7777-4777-8777-777777777777', true);
   set local role authenticated;
   begin
-    perform public.set_deal_status(case_deal, 'pending');
+    perform public.set_deal_status(case_deal, 'canceled');
     raise exception 'Final approver changed a deal after another admin held that role';
   exception
     when insufficient_privilege then

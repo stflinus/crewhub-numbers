@@ -20,8 +20,19 @@
   Content-Type: text/javascript; charset=utf-8
   Cache-Control: no-cache
 
-# The form page is framed by this site only. The rest of the app stays frame-ancestors 'none'.
+# Pages joins every matching rule. ! removes the /* frame headers before these
+# values replace them. /reimbursement-viewer.html redirects to /reimbursement-viewer,
+# so both request URLs must allow framing by this site only.
 /reimbursement-viewer.html
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  Cache-Control: no-cache
+
+/reimbursement-viewer
+  ! Content-Security-Policy
+  ! X-Frame-Options
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
   X-Frame-Options: SAMEORIGIN
   Cache-Control: no-cache

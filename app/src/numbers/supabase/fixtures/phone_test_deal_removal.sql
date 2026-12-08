@@ -22,8 +22,8 @@ declare
   v_removed_shows integer;
   v_florida_deals integer;
   v_texas_deals integer;
-  v_florida_pending integer;
-  v_texas_pending integer;
+  v_florida_canceled integer;
+  v_texas_canceled integer;
   v_pay_inputs integer;
   v_manifest_pay_rows integer;
 begin
@@ -108,14 +108,14 @@ begin
     and show.source_spreadsheet_id = '1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6rTBk'
     and show.source_sheet_id = 388144267;
 
-  select count(*) into v_florida_pending
+  select count(*) into v_florida_canceled
   from public.deals as deal
   join public.tours as tour on tour.id = deal.tour_id
   join public.shows as show on show.id = tour.show_id
   where show.name = 'FL 11/18-11/19'
     and show.source_spreadsheet_id = '1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6rTBk'
     and show.source_sheet_id = 388144267
-    and deal.confirmed_status = 'pending';
+    and deal.confirmed_status = 'canceled';
 
   select count(*) into v_texas_deals
   from public.deals as deal
@@ -125,21 +125,21 @@ begin
     and show.source_spreadsheet_id = '1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6rTBk'
     and show.source_sheet_id = 545821852;
 
-  select count(*) into v_texas_pending
+  select count(*) into v_texas_canceled
   from public.deals as deal
   join public.tours as tour on tour.id = deal.tour_id
   join public.shows as show on show.id = tour.show_id
   where show.name = 'TX 11/11-11/12'
     and show.source_spreadsheet_id = '1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6rTBk'
     and show.source_sheet_id = 545821852
-    and deal.confirmed_status = 'pending';
+    and deal.confirmed_status = 'canceled';
 
   select count(*) into v_pay_inputs from public.deal_pay_inputs;
   select count(*) into v_manifest_pay_rows
   from public.manifest_pay_deals as stored
   where stored.spreadsheet_id = '1dUCBZ-B7Jl2XLBqFkPz5JjPdteKahqmRzXepjA6rTBk';
 
-  if v_florida_deals <> 14 or v_florida_pending <> 14 or v_texas_deals <> 3 or v_texas_pending <> 3 then
+  if v_florida_deals <> 14 or v_florida_canceled <> 14 or v_texas_deals <> 3 or v_texas_canceled <> 3 then
     raise exception 'Manifest deal counts changed before cleanup';
   end if;
 
@@ -307,7 +307,7 @@ begin
     join public.shows as show on show.id = tour.show_id
     where show.name = 'FL 11/18-11/19'
       and show.source_sheet_id = 388144267
-      and deal.confirmed_status = 'pending'
+      and deal.confirmed_status = 'canceled'
   ) <> v_florida_deals
   or (
     select count(*)
@@ -316,7 +316,7 @@ begin
     join public.shows as show on show.id = tour.show_id
     where show.name = 'TX 11/11-11/12'
       and show.source_sheet_id = 545821852
-      and deal.confirmed_status = 'pending'
+      and deal.confirmed_status = 'canceled'
   ) <> v_texas_deals
   or (select count(*) from public.deal_pay_inputs) <> v_pay_inputs
   or (

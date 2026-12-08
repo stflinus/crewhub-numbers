@@ -25,6 +25,18 @@ import { interpretCommissionReview, interpretPotentialCommission } from '../lib/
 import { potentialWeekGroups } from '../lib/potential-weeks.ts';
 import { buildPayRecords, namePotentialTotals, writtenManifestDeals } from '../lib/pay-record-preview.ts';
 import { interpretManifestPotential } from '../lib/parse-manifest-potential.ts';
+import {
+  correctionApprovalLabel,
+  equalSaleShares,
+  formatSalePriceCents,
+  formatUsdCents,
+  salePriceInputCents,
+  splitPercentLabel,
+  validateDealCorrectionDraft,
+  type DealCorrectionDraft,
+} from '../lib/deal-corrections.ts';
+import { addRep, draftFromDeal, reasonChoices, removeRep, replaceRep } from '../lib/deal-correction-form.ts';
+import { applyOfficeCorrectionsToSnapshot, type SavedReportSnapshot } from '../lib/report-snapshot.ts';
 
 const repRow = {
   deal_id: '11111111-1111-4111-8111-111111111111',
@@ -36,7 +48,7 @@ const repRow = {
   client_email: 'jamie.guest@example.com',
   client_cell: '555-0100',
   sale_price: '1200.00',
-  confirmed_status: 'pending',
+  confirmed_status: 'canceled',
   appointment_conf_cxl: 'CXL',
   call_center_team: 'Phone West',
   road_teams: 'North Road',
@@ -50,8 +62,8 @@ if (ready.status === 'ready') {
   assert.equal(ready.rows[0]?.clientEmail, 'jamie.guest@example.com');
   assert.equal(ready.rows[0]?.assigneeNames, null);
   assert.equal(ready.rows[0]?.appointmentConfCxl, 'CXL');
-  assert.equal(ready.rows[0]?.confirmedStatus, 'pending');
-  assert.equal(dealStatusLabel(ready.rows[0].confirmedStatus), 'Pending');
+  assert.equal(ready.rows[0]?.confirmedStatus, 'canceled');
+  assert.equal(dealStatusLabel(ready.rows[0].confirmedStatus), 'Canceled');
 }
 
 assert.equal(interpretDeals([{ ...repRow, assignee_names: 'FIX-ADA Ada Lane' }], 'ids').status, 'invalid');
@@ -79,14 +91,14 @@ assert.equal(
 );
 assert.equal(
   interpretDealStatus(
-    [{ deal_id: repRow.deal_id, confirmed_status: 'pending', client_email: 'jamie.guest@example.com' }],
+    [{ deal_id: repRow.deal_id, confirmed_status: 'canceled', client_email: 'jamie.guest@example.com' }],
     repRow.deal_id,
-    'pending',
+    'canceled',
   ),
   null,
 );
 assert.equal(
-  interpretDealStatus([{ deal_id: repRow.deal_id, confirmed_status: 'collected' }], repRow.deal_id, 'pending'),
+  interpretDealStatus([{ deal_id: repRow.deal_id, confirmed_status: 'collected' }], repRow.deal_id, 'canceled'),
   null,
 );
 assert.equal(interpretDeals([{ ...repRow, confirmed_status: 'collected' }], 'ids').status, 'invalid');
@@ -105,6 +117,12 @@ const fullRow = {
   source_notes: 'Ask for Jamie',
   road_team_list: [],
   assignee_list: [{ employee_id: 'FIX-ADA' }],
+  pop_nq_reason: '',
+  manifest_show_code: 'YES',
+  manifest_pop_nq_reason: '',
+  manifest_sale_price: '1200.00',
+  correction_status: null,
+  correction_change_reason: null,
 };
 const supportDeals = interpretDeals([fullRow], 'ids', 'full');
 assert.equal(supportDeals.status, 'ready');
@@ -189,7 +207,7 @@ function returnedDeal(
     client_email: '',
     client_cell: '',
     sale_price: '6400.00',
-    confirmed_status: 'pending',
+    confirmed_status: 'canceled',
     appointment_conf_cxl: '',
     call_center_team: '',
     road_teams: '',
@@ -203,6 +221,12 @@ function returnedDeal(
     source_notes: '',
     road_team_list: [],
     assignee_list: assigneeList,
+    pop_nq_reason: '',
+    manifest_show_code: 'YES',
+    manifest_pop_nq_reason: '',
+    manifest_sale_price: '6400.00',
+    correction_status: null,
+    correction_change_reason: null,
   };
 }
 
@@ -347,7 +371,7 @@ function sampleDeal(dealId: string, overrides: Partial<DealRow>): DealRow {
     clientEmail: 'jamie.guest@example.com',
     clientCell: '555-0100',
     salePrice: '1200.00',
-    confirmedStatus: 'pending',
+    confirmedStatus: 'canceled',
     appointmentConfCxl: '',
     callCenterTeam: 'Phone West',
     roadTeams: 'North Road, South Road',
@@ -361,6 +385,12 @@ function sampleDeal(dealId: string, overrides: Partial<DealRow>): DealRow {
     callerName: '',
     bookingDate: '',
     sourceNotes: '',
+    popNqReason: '',
+    manifestShowCode: 'YES',
+    manifestPopNqReason: '',
+    manifestSalePrice: '1200.00',
+    correctionStatus: null,
+    correctionChangeReason: null,
     ...overrides,
   };
 }
@@ -541,7 +571,7 @@ assert.equal(
       deal_id: '11111111-1111-4111-8111-111111111111',
       booking_id: 'B-YES',
       show_name: 'Fixture Show',
-      confirmed_status: 'pending',
+      confirmed_status: 'canceled',
     },
   ]).status,
   'ready',
@@ -552,7 +582,7 @@ assert.equal(
       deal_id: '11111111-1111-4111-8111-111111111111',
       booking_id: 'B-YES',
       show_name: 'Fixture Show',
-      confirmed_status: 'pending',
+      confirmed_status: 'canceled',
       client_email: 'jamie.guest@example.com',
     },
   ]).status,
@@ -748,9 +778,13 @@ const statusLoad = fs.readFileSync(new URL('../lib/set-deal-status.ts', import.m
 const access = fs.readFileSync(new URL('../lib/access.ts', import.meta.url), 'utf8');
 assert.equal(statusUi.includes('Set status'), true);
 assert.equal(statusUi.includes('dealStatusLabel'), true);
-assert.equal(statusUi.includes("'pending'"), true);
-assert.equal(statusUi.includes("'paid_in_full'"), true);
+assert.equal(statusUi.includes("'pending'"), false);
 assert.equal(statusUi.includes("'canceled'"), true);
+assert.equal(statusUi.includes("'paid_in_full'"), true);
+const statusMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261208200000_remove_pending_deal_status.sql', import.meta.url), 'utf8');
+assert.equal(statusMigration.includes("set default 'canceled'"), true);
+assert.equal(statusMigration.includes("next_status not in ('paid_in_full', 'canceled')"), true);
+assert.equal(statusMigration.includes("'pending'"), true);
 assert.equal(statusUi.includes('approver'), false);
 assert.equal(statusUi.includes('employee_id'), false);
 assert.equal(statusLoad.includes("rpc('set_deal_status'"), true);
@@ -834,7 +868,7 @@ const reviewRow = {
   show_name: 'Fixture Show',
   show_code: 'YES',
   sale_price: '6400.04',
-  confirmed_status: 'pending',
+  confirmed_status: 'canceled',
   deed_list: 'loan',
   credit_card_preauthorization: false,
   check_overnighted_before_friday: false,
@@ -1167,5 +1201,141 @@ assert.equal(webApp.includes("<Only roles={['admin', 'support']}><Deals /></Only
 assert.equal(webDeals.includes("allows(me?.roles ?? [], 'directory.legal_names') ? 'names' : 'ids'"), true);
 assert.equal(webDealLoad.includes('interpretDeals(data, view, \'full\')'), true);
 assert.equal(dealList.includes('Import written deals'), true);
+assert.equal(webDeals.includes('setSelectedId(deal.dealId)'), true);
+assert.equal(webDeals.includes('{deal.bookingId}'), true);
+assert.equal(webDeals.includes('<Modal'), true);
+assert.equal(webDeals.includes('title={deal.bookingId}'), true);
+assert.equal(webDeals.includes('aria-label="Office status"'), true);
+assert.equal(webDeals.includes('aria-label="Deal note"'), true);
+assert.equal(webDeals.includes('updateDealStatus(deal.dealId, next)'), true);
+assert.equal(webDeals.includes('createDealNote(deal.dealId, text)'), true);
+assert.equal(webDeals.includes('loadDealNotes(deal.dealId, dealView)'), true);
+assert.equal(webDeals.includes('<Card\n      title={deal.bookingId}'), false);
+assert.equal(webDeals.includes('<Card title={deal.bookingId}'), false);
+const webUi = fs.readFileSync(new URL('../../../../web/src/components/ui.tsx', import.meta.url), 'utf8');
+assert.equal(webUi.includes('modal-backdrop'), true);
+assert.equal(webUi.includes('role="dialog"'), true);
+assert.equal(webUi.includes('aria-modal="true"'), true);
+
+// Office corrections: equal splits.
+for (const [sale, count] of [[10000, 1], [10000, 2], [10000, 3], [10000, 4], [10001, 3], [10003, 4], [1, 4], [99999, 2]] as const) {
+  const shares = equalSaleShares(sale, count);
+  assert.equal(shares.length, count);
+  assert.equal(shares.reduce((sum, share) => sum + share, 0), sale);
+  assert.equal(Math.max(...shares) - Math.min(...shares) <= 1, true);
+  assert.deepEqual([...shares].sort((left, right) => right - left), shares);
+}
+assert.deepEqual(equalSaleShares(10000, 3), [3334, 3333, 3333]);
+assert.deepEqual(equalSaleShares(10003, 4), [2501, 2501, 2501, 2500]);
+assert.throws(() => equalSaleShares(10000, 0));
+assert.throws(() => equalSaleShares(10000, 5));
+assert.throws(() => equalSaleShares(0, 2));
+assert.throws(() => equalSaleShares(100.5, 2));
+assert.equal(splitPercentLabel(1), '100%');
+assert.equal(splitPercentLabel(3), '33⅓%');
+assert.equal(salePriceInputCents('$1,200.5'), 120050);
+assert.equal(salePriceInputCents('0'), null);
+assert.equal(salePriceInputCents('1.234'), null);
+assert.equal(formatSalePriceCents(120050), '1200.50');
+assert.equal(formatUsdCents(120050), '$1,200.50');
+
+// Office corrections: draft validation.
+const goodDraft: DealCorrectionDraft = {
+  showCode: 'POP',
+  popNqReason: 'Seen before',
+  salePrice: '1200.00',
+  representativeIds: ['FIX-ADA', 'FIX-BOB'],
+  changeReason: 'Manifest had the wrong rep.',
+};
+assert.equal(validateDealCorrectionDraft(goodDraft), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, showCode: 'MAYBE' as 'YES' }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, salePrice: '0.00' }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, salePrice: 'abc' }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, representativeIds: [] }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, representativeIds: ['A', 'A'] }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, representativeIds: ['A', 'B', 'C', 'D', 'E'] }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, changeReason: '   ' }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, popNqReason: 'x'.repeat(501) }), null);
+assert.equal(correctionApprovalLabel(null), 'No office correction');
+assert.equal(correctionApprovalLabel('final_approved'), 'Final approved');
+
+// Office corrections: draft helpers.
+assert.deepEqual(reasonChoices(['A', 'B'], 'B'), ['', 'A', 'B']);
+assert.deepEqual(reasonChoices(['A', 'B'], 'Legacy'), ['', 'A', 'B', 'Legacy']);
+assert.deepEqual(reasonChoices([], ''), ['']);
+assert.deepEqual(addRep(['A', 'B', 'C', 'D'], 'E'), ['A', 'B', 'C', 'D']);
+assert.deepEqual(addRep(['A'], 'A'), ['A']);
+assert.deepEqual(removeRep(['A', 'B'], 'A'), ['B']);
+assert.deepEqual(replaceRep(['A', 'B'], 'A', 'C'), ['C', 'B']);
+assert.deepEqual(replaceRep(['A', 'B'], 'A', 'B'), ['A', 'B']);
+const correctionDeal = interpretDeals([{ ...repRow }], 'ids');
+if (correctionDeal.status === 'ready') {
+  const first = correctionDeal.rows[0];
+  assert.notEqual(first, undefined);
+  if (first) {
+    const draftValues = draftFromDeal(first);
+    assert.equal(draftValues.changeReason, '');
+    assert.equal(draftValues.showCode, 'YES');
+  }
+}
+
+// Office corrections: report overlay.
+const overlayBase = {
+  kind: 'record', sourceRow: 5, sectionLabel: null, bookingId: 'B-1', firstName: '', lastName: '', email: '',
+  columnE: '', cell: '', location: '', time: '', resortName: '', callerName: '', team: '', bookingDate: '',
+  confCxl: '', showCode: 'YES', salesman: 'Old Rep', salePrice: '100.00', popNqReason: '', notes: '',
+} as const;
+const overlaySnapshot = {
+  syncedAt: '2026-12-01T00:00:00.000Z', incomplete: false, access: 'current', releaseThrough: null, lastFailure: null,
+  snapshots: [], missingShows: [],
+  shows: [
+    { spreadsheetId: 'sheet-aaaaaaaa', sheetId: 1, entries: [overlayBase, { ...overlayBase, bookingId: 'B-2' }] },
+    { spreadsheetId: 'sheet-aaaaaaaa', sheetId: 2, entries: [overlayBase] },
+  ],
+} as unknown as SavedReportSnapshot;
+const overlaid = applyOfficeCorrectionsToSnapshot(overlaySnapshot, [{
+  spreadsheetId: 'sheet-aaaaaaaa', sheetId: 1, bookingId: 'B-1', showCode: 'NQ', popNqReason: 'No show',
+  salePrice: '250.00', salesmanText: 'New Rep',
+}]);
+assert.equal(overlaid.shows[0]?.entries[0]?.showCode, 'NQ');
+assert.equal(overlaid.shows[0]?.entries[0]?.salePrice, '250.00');
+assert.equal(overlaid.shows[0]?.entries[0]?.salesman, 'New Rep');
+assert.equal(overlaid.shows[0]?.entries[0]?.popNqReason, 'No show');
+assert.equal(overlaid.shows[0]?.entries[1]?.showCode, 'YES');
+assert.equal(overlaid.shows[1]?.entries[0]?.showCode, 'YES');
+assert.equal(overlaySnapshot.shows[0]?.entries[0]?.showCode, 'YES');
+assert.equal(applyOfficeCorrectionsToSnapshot(overlaySnapshot, []), overlaySnapshot);
+
+// Office corrections: UI wiring.
+const webCorrectionLoad = fs.readFileSync(new URL('../../../../web/src/lib/load-deal-corrections.ts', import.meta.url), 'utf8');
+const appCorrectionLoad = fs.readFileSync(new URL('../lib/load-deal-corrections.ts', import.meta.url), 'utf8');
+const correctionEditor = fs.readFileSync(new URL('../components/deal-correction-editor.tsx', import.meta.url), 'utf8');
+const webReports = fs.readFileSync(new URL('../../../../web/src/pages/Reports.tsx', import.meta.url), 'utf8');
+const nativeReport = fs.readFileSync(new URL('../components/show-report.tsx', import.meta.url), 'utf8');
+assert.equal(webCorrectionLoad.includes("rpc('save_deal_office_correction'"), true);
+assert.equal(appCorrectionLoad.includes("rpc('save_deal_office_correction'"), true);
+assert.equal(appCorrectionLoad.includes("rpc('active_deal_office_corrections')"), true);
+assert.equal(webDeals.includes('saveDealOfficeCorrection(deal.dealId, draft)'), true);
+assert.equal(webDeals.includes('aria-label="Tour classification"'), true);
+assert.equal(webDeals.includes('TOUR_SHOW_CODES.map'), true);
+assert.equal(webDeals.includes('equalSaleShares'), true);
+assert.equal(webDeals.includes('splitPercentLabel'), true);
+assert.equal(webDeals.includes('loadDealTourReasonOptions'), true);
+assert.equal(webDeals.includes('filterDirectoryRows'), true);
+assert.equal(webDeals.includes('aria-label="Change reason"'), true);
+assert.equal(webDeals.includes('correctionApprovalLabel(deal.correctionStatus)'), true);
+assert.equal(webDeals.includes("hasRole(me, 'final_approver')"), true);
+assert.equal(webDeals.includes('firstApproveDealCorrection'), true);
+assert.equal(webDeals.includes('finalApproveDealCorrection'), true);
+assert.equal(webDeals.includes('aria-label="Office status"'), true);
+assert.equal(dealList.includes('DealCorrectionEditor'), true);
+assert.equal(dealList.includes("source === 'all-deals'\n                  ? { view: peopleView"), true);
+assert.equal(correctionEditor.includes('saveDealOfficeCorrection(deal.dealId, draft)'), true);
+assert.equal(correctionEditor.includes('equalSaleShares'), true);
+assert.equal(correctionEditor.includes("deal.correctionStatus === 'first_approved' && isFinalApprover"), true);
+assert.equal(webReports.includes('applyOfficeCorrectionsToSnapshot'), true);
+assert.equal(webReports.includes('loadActiveDealOfficeCorrections'), true);
+assert.equal(nativeReport.includes('applyOfficeCorrectionsToSnapshot'), true);
+assert.equal(nativeReport.includes('loadActiveDealOfficeCorrections'), true);
 
 console.log('deal_display_checks_passed');

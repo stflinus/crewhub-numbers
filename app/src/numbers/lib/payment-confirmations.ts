@@ -24,7 +24,7 @@ const KEYS = [
   'confirmed_by_code',
 ] as const;
 
-const STATUSES = new Set<DealStatus>(['pending', 'paid_in_full', 'canceled']);
+const STATUSES = new Set<DealStatus>(['paid_in_full', 'canceled']);
 
 /** PostgREST returns numeric sale prices as JSON numbers. Strings stay the manifest form. */
 function moneyCents(value: unknown): number | null {

@@ -1,16 +1,47 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Card, Empty, Field, PageHeader, Spinner } from '../components/ui';
-import { useAuth } from '../lib/auth';
+import { Card, Empty, Field, Modal, PageHeader, Spinner } from '../components/ui';
+import { hasRole, useAuth } from '../lib/auth';
+import {
+  finalApproveDealCorrection,
+  firstApproveDealCorrection,
+  loadDealTourReasonOptions,
+  saveDealOfficeCorrection,
+} from '../lib/load-deal-corrections';
+import { loadEmployeeDirectory } from '../lib/load-employee-directory';
 import { createDealNote, loadAllDeals, loadDealNotes, updateDealStatus } from '../lib/load-deals';
 import { allows } from '../lib/permissions';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { clearedDealFilters, dealFilterChoices, matchingDeals, type DealFilterChoice } from '../../../app/src/numbers/lib/filter-deals';
+import {
+  correctionApprovalLabel,
+  equalSaleShares,
+  formatUsdCents,
+  isTourShowCode,
+  salePriceInputCents,
+  splitPercentLabel,
+  TOUR_SHOW_CODES,
+  validateDealCorrectionDraft,
+  type DealCorrectionDraft,
+} from '../../../app/src/numbers/lib/deal-corrections';
+import {
+  addRep,
+  draftDiffersFromDeal,
+  draftFromDeal,
+  formatSalePriceInput,
+  MAX_CORRECTION_REPS,
+  directoryLabel,
+  reasonChoices,
+  removeRep,
+  repLabel,
+  replaceRep,
+} from '../../../app/src/numbers/lib/deal-correction-form';
 import { paymentConfirmationText, type PaymentConfirmation } from '../../../app/src/numbers/lib/payment-confirmations';
+import { filterDirectoryRows, type DirectoryRow } from '../../../app/src/numbers/lib/parse-employee-directory';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../../../app/src/numbers/lib/parse-deals';
 import type { DealNote } from '../../../app/src/numbers/lib/parse-deal-notes';
 import { isRepName, repDisplayName, repNameKey } from '../../../app/src/numbers/lib/show-report';
 
-const statuses: readonly DealStatus[] = ['pending', 'paid_in_full', 'canceled'];
+const statuses: readonly DealStatus[] = ['paid_in_full', 'canceled'];
 
 type DealState =
   | { status: 'loading' }
@@ -61,8 +92,7 @@ function searchText(deal: DealRow): string {
 
 function statusClass(status: DealStatus): string {
   if (status === 'paid_in_full') return 'badge badge-green';
-  if (status === 'canceled') return 'badge badge-red';
-  return 'badge badge-amber';
+  return 'badge badge-red';
 }
 
 export default function Deals() {
@@ -114,6 +144,12 @@ export default function Deals() {
     });
   }, [rows, show, roadTeamId, officeStatus, repKey, query]);
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
+
+  function reloadDeals() {
+    void loadAllDeals(dealView).then((result) => {
+      if (result.state === 'ready') setState({ status: 'ready', rows: result.rows });
+    });
+  }
 
   function replaceDeal(dealId: string, status: DealStatus) {
     setState((current) =>
@@ -254,6 +290,7 @@ export default function Deals() {
           onClose={() => setSelectedId(null)}
           confirmation={confirmations.find((row) => row.dealId === selected.dealId)}
           onStatus={(status) => replaceDeal(selected.dealId, status)}
+          onCorrectionChanged={reloadDeals}
         />
       ) : null}
     </>
@@ -266,12 +303,14 @@ function DealDetail({
   confirmation,
   onClose,
   onStatus,
+  onCorrectionChanged,
 }: {
   deal: DealRow;
   dealView: 'ids' | 'names';
   confirmation?: PaymentConfirmation;
   onClose: () => void;
   onStatus: (status: DealStatus) => void;
+  onCorrectionChanged: () => void;
 }) {
   const [notes, setNotes] = useState<DealNote[] | null>(null);
   const [noteError, setNoteError] = useState<string | null>(null);
@@ -329,11 +368,13 @@ function DealDetail({
   }
 
   return (
-    <Card
+    <Modal
       title={deal.bookingId}
-      sub={deal.showName}
-      actions={<button className="btn btn-ghost btn-sm" type="button" onClick={onClose}>Close</button>}
+      onClose={onClose}
+      wide
+      footer={<button className="btn btn-ghost" type="button" onClick={onClose}>Close</button>}
     >
+      <p className="muted small">{deal.showName}</p>
       <dl className="details">
         <dt>Client</dt><dd>{client || '—'}</dd>
         <dt>Email</dt><dd>{deal.clientEmail || '—'}</dd>
@@ -380,6 +421,8 @@ function DealDetail({
         <p className="small">{paymentConfirmationText(deal.confirmedStatus, confirmation)}</p>
       ) : null}
 
+      <OfficeCorrection deal={deal} dealView={dealView} onChanged={onCorrectionChanged} />
+
       <h3>Notes</h3>
       {noteError ? <p className="form-error" role="alert">{noteError}</p> : null}
       {notes === null && !noteError ? <Spinner /> : null}
@@ -408,6 +451,266 @@ function DealDetail({
           {savingNote ? 'Saving…' : 'Add note'}
         </button>
       </form>
-    </Card>
+    </Modal>
+  );
+}
+
+function failureText(kind: 'network' | 'unavailable', message: string): string {
+  return kind === 'network' ? 'Could not reach the server. Check your connection and try again.' : message;
+}
+
+function OfficeCorrection({
+  deal,
+  dealView,
+  onChanged,
+}: {
+  deal: DealRow;
+  dealView: 'ids' | 'names';
+  onChanged: () => void;
+}) {
+  const { me } = useAuth();
+  const isFinalApprover = hasRole(me, 'final_approver');
+  const [draft, setDraft] = useState<DealCorrectionDraft>(() => draftFromDeal(deal));
+  const [reasons, setReasons] = useState<string[]>([]);
+  const [reasonsError, setReasonsError] = useState(false);
+  const [directory, setDirectory] = useState<DirectoryRow[]>([]);
+  const [directoryError, setDirectoryError] = useState(false);
+  const [repQuery, setRepQuery] = useState('');
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const dealKey = [
+    deal.dealId,
+    deal.showCode,
+    deal.popNqReason ?? '',
+    deal.salePrice,
+    deal.assignees.map((rep) => rep.employeeId).join(','),
+    deal.correctionStatus ?? '',
+  ].join('|');
+  const [syncedKey, setSyncedKey] = useState(dealKey);
+
+  if (syncedKey !== dealKey) {
+    setSyncedKey(dealKey);
+    setDraft(draftFromDeal(deal));
+    setReplacing(null);
+    setRepQuery('');
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([loadDealTourReasonOptions(), loadEmployeeDirectory(dealView)]).then(([options, people]) => {
+      if (cancelled) return;
+      if (options.state === 'ready') setReasons(options.reasons);
+      setReasonsError(options.state === 'error');
+      if (people.state === 'ready') setDirectory(people.rows);
+      setDirectoryError(people.state === 'error');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dealView]);
+
+  const manifestSale = salePriceInputCents(deal.manifestSalePrice ?? deal.salePrice);
+  const adjustedCents = salePriceInputCents(draft.salePrice);
+  const repCount = draft.representativeIds.length;
+  const shares = adjustedCents !== null && repCount >= 1 && repCount <= MAX_CORRECTION_REPS ? equalSaleShares(adjustedCents, repCount) : [];
+  const choices = reasonChoices(reasons, draft.popNqReason);
+  const validation = validateDealCorrectionDraft(draft);
+  const changed = draftDiffersFromDeal(draft, deal);
+  const matches = filterDirectoryRows(directory, repQuery, dealView)
+    .filter((row) => replacing !== null || !draft.representativeIds.includes(row.employeeId))
+    .slice(0, 8);
+  const unmatched = deal.assignees.filter((rep) => rep.employeeId === '').length;
+
+  function update(next: Partial<DealCorrectionDraft>) {
+    setDraft((current) => ({ ...current, ...next }));
+    setMessage(null);
+    setErrorText(null);
+  }
+
+  function pickRep(employeeId: string) {
+    if (replacing !== null) {
+      update({ representativeIds: replaceRep(draft.representativeIds, replacing, employeeId) });
+      setReplacing(null);
+    } else {
+      update({ representativeIds: addRep(draft.representativeIds, employeeId) });
+    }
+    setRepQuery('');
+  }
+
+  function cancel() {
+    setDraft(draftFromDeal(deal));
+    setReplacing(null);
+    setRepQuery('');
+    setMessage(null);
+    setErrorText(null);
+  }
+
+  async function save() {
+    if (busy || validation !== null) return;
+    setBusy(true);
+    setMessage(null);
+    setErrorText(null);
+    const result = await saveDealOfficeCorrection(deal.dealId, draft);
+    setBusy(false);
+    if (result.state === 'error') {
+      setErrorText(failureText(result.kind, result.message));
+      return;
+    }
+    setMessage('Saved. Waiting for approval.');
+    onChanged();
+  }
+
+  async function approve(kind: 'first' | 'final') {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    setErrorText(null);
+    const result = kind === 'first' ? await firstApproveDealCorrection(deal.dealId) : await finalApproveDealCorrection(deal.dealId);
+    setBusy(false);
+    if (result.state === 'error') {
+      setErrorText(failureText(result.kind, result.message));
+      return;
+    }
+    setMessage(kind === 'first' ? 'First approval saved.' : 'Final approval saved.');
+    onChanged();
+  }
+
+  return (
+    <section aria-label="Office correction">
+      <h3>Office correction</h3>
+      <p className="small">{correctionApprovalLabel(deal.correctionStatus)}</p>
+      {deal.correctionChangeReason ? <p className="small">Last change reason: {deal.correctionChangeReason}</p> : null}
+      {reasonsError ? <p className="form-error" role="alert">Reason choices could not be loaded.</p> : null}
+      {directoryError ? <p className="form-error" role="alert">The employee list could not be loaded.</p> : null}
+      <form
+        className="form-grid"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <Field label="Tour classification">
+          <select
+            aria-label="Tour classification"
+            value={draft.showCode}
+            onChange={(event) => isTourShowCode(event.target.value) && update({ showCode: event.target.value })}
+          >
+            {TOUR_SHOW_CODES.map((code) => (
+              <option key={code} value={code}>{code}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Associated reason">
+          <select
+            aria-label="Associated reason"
+            value={draft.popNqReason}
+            onChange={(event) => update({ popNqReason: event.target.value })}
+          >
+            {choices.map((reason) => (
+              <option key={reason === '' ? 'blank' : reason} value={reason}>{reason === '' ? 'No reason' : reason}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Sale price" hint="Dollars and cents, greater than zero.">
+          <input
+            aria-label="Sale price"
+            inputMode="decimal"
+            value={draft.salePrice}
+            onChange={(event) => update({ salePrice: event.target.value })}
+            onBlur={() => update({ salePrice: formatSalePriceInput(draft.salePrice) })}
+          />
+        </Field>
+        <p className="small">
+          Original manifest sale: {manifestSale === null ? '—' : formatUsdCents(manifestSale)}.{' '}
+          Adjusted sale: {adjustedCents === null ? '—' : formatUsdCents(adjustedCents)}.
+        </p>
+
+        <div>
+          <strong>Sales representatives ({draft.representativeIds.length} of {MAX_CORRECTION_REPS})</strong>
+          {unmatched > 0 ? (
+            <p className="small">{unmatched} source rep{unmatched === 1 ? ' is' : 's are'} not matched to an employee and will be dropped on save unless replaced.</p>
+          ) : null}
+          {draft.representativeIds.length === 0 ? <p className="small">No representative assigned.</p> : null}
+          <ul className="plain">
+            {draft.representativeIds.map((employeeId, index) => {
+              const share = shares[index];
+              return (
+                <li key={employeeId}>
+                  {repLabel(employeeId, directory, dealView)}
+                  {share === undefined ? '' : ` — ${splitPercentLabel(draft.representativeIds.length)} (${formatUsdCents(share)})`}
+                  {' '}
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => setReplacing(employeeId)}>Replace</button>{' '}
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    type="button"
+                    onClick={() => update({ representativeIds: removeRep(draft.representativeIds, employeeId) })}
+                  >
+                    Remove
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {replacing !== null ? (
+            <p className="small">
+              Choose a replacement for {repLabel(replacing, directory, dealView)}.{' '}
+              <button className="link" type="button" onClick={() => setReplacing(null)}>Cancel replace</button>
+            </p>
+          ) : null}
+          {replacing !== null || draft.representativeIds.length < MAX_CORRECTION_REPS ? (
+            <>
+              <Field label={replacing !== null ? 'Find replacement' : 'Add representative'}>
+                <input
+                  aria-label="Search employees"
+                  type="search"
+                  value={repQuery}
+                  placeholder={dealView === 'names' ? 'Employee id or name' : 'Employee id'}
+                  onChange={(event) => setRepQuery(event.target.value)}
+                />
+              </Field>
+              {repQuery.trim() !== '' && matches.length === 0 ? <p className="small">No employees match.</p> : null}
+              <ul className="plain">
+                {(repQuery.trim() === '' ? [] : matches).map((row) => (
+                  <li key={row.employeeId}>
+                    <button className="link" type="button" onClick={() => pickRep(row.employeeId)}>
+                      {directoryLabel(row, dealView)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="small">Four representatives is the limit. Remove one to add another.</p>
+          )}
+        </div>
+
+        <Field label="Change reason" hint="Required. Why is this deal being changed?">
+          <textarea
+            aria-label="Change reason"
+            rows={2}
+            maxLength={500}
+            value={draft.changeReason}
+            onChange={(event) => update({ changeReason: event.target.value })}
+          />
+        </Field>
+        {validation !== null && changed ? <p className="small">{validation}</p> : null}
+        {errorText ? <p className="form-error" role="alert">{errorText}</p> : null}
+        {message ? <p className="small">{message}</p> : null}
+        <div>
+          <button className="btn" type="submit" disabled={busy || !changed || validation !== null}>
+            {busy ? 'Saving…' : 'Save correction'}
+          </button>{' '}
+          <button className="btn btn-ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button>
+        </div>
+      </form>
+      {deal.correctionStatus === 'pending_reapproval' ? (
+        <button className="btn" type="button" disabled={busy} onClick={() => void approve('first')}>First approve</button>
+      ) : null}
+      {deal.correctionStatus === 'first_approved' && isFinalApprover ? (
+        <button className="btn" type="button" disabled={busy} onClick={() => void approve('final')}>Final approve</button>
+      ) : null}
+    </section>
   );
 }
