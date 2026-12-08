@@ -9,6 +9,7 @@ import { ExpenseAccessProvider } from './lib/expense-access';
 import { configured } from './lib/supabase';
 import { Role } from './lib/types';
 import Account from './pages/Account';
+import Bookings from './pages/Bookings';
 import Activity from './pages/Activity';
 import CalendarPage from './pages/Calendar';
 import Dashboard from './pages/Dashboard';
@@ -91,6 +92,7 @@ export default function App() {
           <Route path="help-desk/:id" element={<TicketDetail />} />
           <Route path="reports" element={<Only roles={['admin', 'support', 'rep', 'team_lead']}><Reports /></Only>} />
           <Route path="deals" element={<Only roles={['admin', 'support']}><Deals /></Only>} />
+          <Route path="bookings" element={<Only roles={['admin', 'support']}><Bookings /></Only>} />
           <Route path="profit-loss" element={<Only roles={['admin']}><ProfitLoss /></Only>} />
           <Route path="people" element={<Only roles={['admin']}><People /></Only>} />
           <Route path="teams" element={<Only roles={['admin']}><Teams /></Only>} />
