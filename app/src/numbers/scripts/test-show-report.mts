@@ -6,9 +6,11 @@ import { interpretPaymentConfirmations } from '../lib/payment-confirmations.ts';
 import { reportReleaseFriday, reportWeekReleased } from '../lib/report-delay.ts';
 import { readShowHeaderRoles } from '../lib/show-header-roles.ts';
 import {
+  averageConfirmedPaidSale,
   averageWrittenSale,
   buildCallCenterReport,
   buildShowReport,
+  cancellationPercentage,
   callCenterShare,
   callCenterShowRate,
   callCenterTeamName,
@@ -21,8 +23,14 @@ import {
   repNameKey,
   readSalesmanTokens,
   salePriceCents,
+  officeMetric,
+  OFFICE_STATUS_UNAVAILABLE,
   selectionTitle,
   showInYearToDate,
+  tourReasonEntries,
+  TOUR_REASON_NOT_STORED,
+  unavailableReportMetrics,
+  UNSPECIFIED_TOUR_REASON,
   teamLeadName,
   type ConfirmedRoadTeam,
 } from '../lib/show-report.ts';
@@ -1262,6 +1270,12 @@ assert.equal(differentPrice.reconciliation.paidSalesCents, 9000);
 assert.equal(differentPrice.exceptions.some((exception) => exception.reason.includes('stay separate')), true);
 const pendingOnly = paidReport(null, { status: 'pending' });
 assert.equal(pendingOnly.reconciliation.paidDeals, 0);
+assert.equal(pendingOnly.reconciliation.pendingDeals, 1);
+assert.equal(pendingOnly.reconciliation.pendingSalesCents, 10000);
+assert.equal(pendingOnly.reconciliation.canceledDeals, 0);
+assert.equal(pendingOnly.officeStatus, 'ready');
+assert.equal(cancellationPercentage(pendingOnly.selected), '0.00%');
+assert.equal(averageConfirmedPaidSale(pendingOnly.selected), null);
 assert.equal(pendingOnly.reconciliation.salesCents, 10000);
 const roleReport = buildShowReport({
   records: [seminarRow],
@@ -1329,5 +1343,366 @@ const profitQuery = fs.readFileSync(new URL('../../../../supabase/migrations/202
 assert.equal(profitQuery.includes("deal.confirmed_status = 'paid_in_full'"), true);
 assert.equal(profitQuery.includes('paid_in_full_at'), false);
 assert.equal(reportingMigration.includes('Confirmation time does not move the amount'), true);
+
+assert.equal(unavailableReportMetrics.some((metric) => metric.name === 'Cancellation percentage'), false);
+assert.equal(unavailableReportMetrics.some((metric) => metric.name === 'Pending count'), false);
+assert.equal(unavailableReportMetrics.some((metric) => metric.name === 'Amount collected'), true);
+assert.equal(reportMath.includes('Cancellation percentage'), true);
+assert.equal(officeMetric('unavailable', '$0.00'), OFFICE_STATUS_UNAVAILABLE);
+assert.equal(officeMetric('ready', '$0.00'), '$0.00');
+const webReport = fs.readFileSync(new URL('../../../../web/src/pages/Reports.tsx', import.meta.url), 'utf8');
+assert.equal(webReport.includes('Canceled deals'), true);
+assert.equal(webReport.includes('YES tour reasons'), true);
+assert.equal(webReport.includes('Not in this report'), true);
+assert.equal(reportUi.includes('Canceled deals'), true);
+assert.equal(reportUi.includes('YES tour reasons'), true);
+assert.equal(reportUi.includes('Pending count'), false);
+
+const omittedStatus = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+});
+assert.equal(omittedStatus.officeStatus, 'unavailable');
+assert.equal(omittedStatus.reconciliation.paidDeals, 0);
+assert.equal(omittedStatus.reconciliation.pendingDeals, 0);
+assert.equal(omittedStatus.reconciliation.canceledDeals, 0);
+const emptyReady = buildShowReport({
+  records: [],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: snapshotCoverage,
+  payments: [],
+});
+assert.equal(emptyReady.officeStatus, 'ready');
+assert.equal(emptyReady.reconciliation.pendingDeals, 0);
+assert.equal(emptyReady.reconciliation.pendingSalesCents, 0);
+assert.equal(emptyReady.reconciliation.canceledDeals, 0);
+assert.equal(emptyReady.reconciliation.canceledSalesCents, 0);
+assert.equal(cancellationPercentage(emptyReady.selected), null);
+assert.equal(averageConfirmedPaidSale(emptyReady.selected), null);
+
+const canceledSplit = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null }],
+});
+assert.equal(canceledSplit.reconciliation.canceledDeals, 1);
+assert.equal(canceledSplit.reconciliation.canceledSalesCents, 10000);
+assert.equal(canceledSplit.reconciliation.paidDeals, 0);
+assert.equal(canceledSplit.reconciliation.pendingDeals, 0);
+assert.deepEqual(canceledSplit.selected.canceledDeals, { n: 1, d: 2 });
+assert.deepEqual(canceledSplit.selected.canceledSales, { n: 5000, d: 1 });
+assert.deepEqual(canceledSplit.selected.paidDeals, { n: 0, d: 1 });
+assert.deepEqual(canceledSplit.selected.pendingDeals, { n: 0, d: 1 });
+assert.equal(cancellationPercentage(canceledSplit.selected), '100.00%');
+assert.equal(canceledSplit.reconciliation.salesCents, 10000);
+
+const statusRows = Array.from({ length: 10 }, (_, index) => ({
+  ...record({ sourceRow: index + 2, bookingId: `EX-${index}`, showCode: 'YES', salesman: 'Shane', salePrice: '100.00' }),
+  spreadsheetId: 'sheet-aaaa',
+  sheetId: 11,
+  showName: 'Example',
+  showStart: '2026-11-18',
+  showEnd: '2026-11-19',
+}));
+const statusPayments = statusRows.map((row, index) => ({
+  spreadsheetId: 'sheet-aaaa',
+  sheetId: 11,
+  bookingId: row.bookingId,
+  status: (index < 5 ? 'paid_in_full' : index < 8 ? 'canceled' : 'pending') as 'paid_in_full' | 'canceled' | 'pending',
+  saleCents: 10000,
+  paidAt: index < 5 ? '2026-11-20T22:00:00.000Z' : null,
+}));
+const statusMix = buildShowReport({
+  records: statusRows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: snapshotCoverage,
+  payments: statusPayments,
+});
+assert.equal(statusMix.reconciliation.deals, 10);
+assert.equal(statusMix.reconciliation.paidDeals, 5);
+assert.equal(statusMix.reconciliation.canceledDeals, 3);
+assert.equal(statusMix.reconciliation.pendingDeals, 2);
+assert.equal(statusMix.reconciliation.canceledSalesCents, 30000);
+assert.equal(statusMix.reconciliation.pendingSalesCents, 20000);
+assert.equal(statusMix.reconciliation.salesCents, 100000);
+assert.equal(cancellationPercentage(statusMix.selected), '30.00%');
+assert.deepEqual(averageConfirmedPaidSale(statusMix.selected), { n: 10000, d: 1 });
+
+const duplicateBooking = buildShowReport({
+  records: [
+    statusRows[0]!,
+    { ...statusRows[0]!, sourceRow: 80 },
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: snapshotCoverage,
+  payments: [statusPayments[0]!],
+});
+assert.equal(duplicateBooking.reconciliation.deals, 2);
+assert.equal(duplicateBooking.reconciliation.paidDeals, 1);
+assert.equal(duplicateBooking.reconciliation.pendingDeals, 0);
+assert.equal(duplicateBooking.reconciliation.canceledDeals, 0);
+
+const conflictedStatus = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null },
+  ],
+});
+assert.equal(conflictedStatus.reconciliation.pendingDeals, 0);
+assert.equal(conflictedStatus.reconciliation.canceledDeals, 0);
+assert.equal(conflictedStatus.reconciliation.paidDeals, 0);
+
+const teamId = '11111111-1111-4111-8111-111111111111';
+const roadTeam = buildShowReport({
+  records: [
+    seminarRow,
+    { ...seminarRow, bookingId: 'B-2', salesman: 'Roger', sourceRow: 17 },
+  ],
+  mappings: [{ sourceName: 'Shane', teamId, teamName: 'North Road' }],
+  rep: null,
+  teamId,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-2', status: 'pending', saleCents: 4000, paidAt: null },
+  ],
+});
+assert.deepEqual(roadTeam.selected.pendingDeals, { n: 1, d: 2 });
+assert.deepEqual(roadTeam.selected.pendingSales, { n: 5000, d: 1 });
+assert.equal(roadTeam.reconciliation.pendingDeals, 2);
+
+const outsideYear = buildShowReport({
+  records: [
+    { ...seminarRow, showStart: '2025-11-18', showEnd: '2025-11-19', bookingId: 'OLD' },
+    seminarRow,
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  outsideColumnRows: [],
+  coverage: snapshotCoverage,
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'OLD', status: 'canceled', saleCents: 10000, paidAt: null },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null },
+  ],
+});
+assert.equal(outsideYear.reconciliation.canceledDeals, 0);
+assert.equal(outsideYear.reconciliation.pendingDeals, 1);
+assert.equal(outsideYear.reconciliation.deals, 1);
+
+const presenterFiltered = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: 'Ada', headerNote: null, headerInspected: true }],
+  presenter: 'Noah',
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'canceled', saleCents: 10000, paidAt: null }],
+});
+assert.equal(presenterFiltered.reconciliation.canceledDeals, 0);
+assert.equal(presenterFiltered.reconciliation.deals, 0);
+const directorFiltered = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: 'Ada', headerNote: null, headerInspected: true }],
+  director: 'Noah',
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'pending', saleCents: 10000, paidAt: null }],
+});
+assert.equal(directorFiltered.reconciliation.pendingDeals, 0);
+assert.equal(directorFiltered.reconciliation.deals, 0);
+
+function reasonRow(input: { sourceRow: number; bookingId: string; showCode: string; team: string; reason: string | null; presenter: string }) {
+  return {
+    ...record({ sourceRow: input.sourceRow, bookingId: input.bookingId, showCode: input.showCode, salesman: 'Shane', salePrice: '', team: input.team }),
+    popNqReason: input.reason ?? '',
+    tourReasonCaptured: input.reason !== null,
+    spreadsheetId: 'sheet-aaaa',
+    sheetId: input.presenter === 'Ada' ? 11 : 12,
+    showName: input.presenter === 'Ada' ? 'FL' : 'TX',
+    showStart: '2026-11-18',
+    showEnd: '2026-11-19',
+    confCxl: 'CONF',
+  };
+}
+const reasonRecords = [
+  reasonRow({ sourceRow: 2, bookingId: 'R-1', showCode: 'YES', team: 'North', reason: 'Spouse', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 3, bookingId: 'R-2', showCode: 'YES', team: 'North', reason: 'Spouse', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 4, bookingId: 'R-3', showCode: 'YES', team: 'North', reason: '', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 5, bookingId: 'R-4', showCode: 'YES', team: 'South', reason: 'Price', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 6, bookingId: 'R-5', showCode: 'POP', team: 'North', reason: 'Money', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 7, bookingId: 'R-6', showCode: 'NQ', team: 'North', reason: '', presenter: 'Ada' }),
+  reasonRow({ sourceRow: 8, bookingId: 'R-7', showCode: 'YES', team: 'North', reason: 'Hidden', presenter: 'Noah' }),
+  reasonRow({ sourceRow: 9, bookingId: 'R-8', showCode: 'later', team: 'North', reason: 'Ignored', presenter: 'Ada' }),
+];
+const reasonHeaders = [
+  { spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: 'Ada', headerNote: null, headerInspected: true },
+  { spreadsheetId: 'sheet-aaaa', sheetId: 12, presenterName: 'Noah', directorName: 'Noah', headerNote: null, headerInspected: true },
+];
+const reasonReport = buildCallCenterReport({
+  records: reasonRecords,
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: 'North',
+  presenter: 'Ada',
+  headers: reasonHeaders,
+});
+assert.equal(reasonReport.selected.yes, 3);
+assert.equal(reasonReport.selected.pop, 1);
+assert.equal(reasonReport.selected.nq, 1);
+assert.equal(reasonReport.reasons.yes.available, true);
+assert.deepEqual(
+  reasonReport.reasons.yes.lines.map((line) => [line.reason, line.count, line.percentage]),
+  [
+    ['Spouse', 2, '66.67%'],
+    [UNSPECIFIED_TOUR_REASON, 1, '33.33%'],
+  ],
+);
+assert.deepEqual(reasonReport.reasons.pop.lines.map((line) => [line.reason, line.count, line.percentage]), [
+  ['Money', 1, '100.00%'],
+  [UNSPECIFIED_TOUR_REASON, 0, '0.00%'],
+]);
+assert.deepEqual(reasonReport.reasons.nq.lines.map((line) => [line.reason, line.count]), [[UNSPECIFIED_TOUR_REASON, 1]]);
+const reasonView = tourReasonEntries(reasonReport.reasons.yes, 'Unavailable. No YES tours.');
+assert.equal(reasonView.message, null);
+assert.equal(reasonView.lines[0]?.value, '2 (66.67%)');
+const noYes = buildCallCenterReport({
+  records: reasonRecords.filter((row) => row.showCode !== 'YES'),
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: null,
+  headers: reasonHeaders,
+});
+assert.equal(noYes.reasons.yes.total, 0);
+assert.equal(tourReasonEntries(noYes.reasons.yes, 'Unavailable. No YES tours.').message, 'Unavailable. No YES tours.');
+assert.equal(tourReasonEntries(noYes.reasons.yes, 'Unavailable. No YES tours.').lines[0]?.value, '0');
+const missingReason = buildCallCenterReport({
+  records: [reasonRow({ sourceRow: 2, bookingId: 'R-1', showCode: 'YES', team: 'North', reason: null, presenter: 'Ada' })],
+  showSelection: 'ytd',
+  asOf: '2026-11-29',
+  team: null,
+  headers: reasonHeaders,
+});
+assert.equal(missingReason.reasons.yes.available, false);
+assert.equal(missingReason.selected.yes, 1);
+assert.equal(tourReasonEntries(missingReason.reasons.yes, 'Unavailable. No YES tours.').message, TOUR_REASON_NOT_STORED);
+assert.deepEqual(tourReasonEntries(missingReason.reasons.yes, 'Unavailable. No YES tours.').lines, []);
+
+if (saved.status === 'ready') {
+  const historical = buildCallCenterReport({
+    records: reportRecords(saved.snapshot),
+    showSelection: MANIFEST_SHEET_ID,
+    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    asOf: '2026-12-06',
+    team: null,
+  });
+  assert.equal(historical.reasons.yes.available, false);
+  assert.equal(saved.snapshot.shows[0]?.entries[0]?.tourReasonCaptured, false);
+  const withReason = readReportSnapshot({
+    syncedAt: '2026-12-03T04:00:00.000Z',
+    incomplete: false,
+    lastFailure: null,
+    snapshots: [{ spreadsheetId: MANIFEST_SPREADSHEET_ID, syncedAt: '2026-12-03T04:00:00.000Z', incomplete: false, showCount: 1, rowCount: 2 }],
+    shows: [
+      {
+        spreadsheetId: MANIFEST_SPREADSHEET_ID,
+        sheetId: MANIFEST_SHEET_ID,
+        tab: MANIFEST_TAB,
+        showStart: '2026-12-04',
+        showEnd: '2026-12-05',
+        range: 'A1:R20',
+        teamLeadCell: 'Shane',
+        coverage: snapshotCoverage,
+        outsideColumnRows: [],
+        counts: { headerRows: 1, blankRows: 0, sessionRows: 0, headingRows: 0, records: 2 },
+        records: [
+          { sourceRow: 4, sectionLabel: null, bookingId: 'UT-1', team: 'Phone West', confCxl: 'CONF', showCode: 'YES', salesman: 'Keaton', salePrice: '100.00', popNqReason: '   ' },
+          { sourceRow: 5, sectionLabel: null, bookingId: 'UT-2', team: 'Phone West', confCxl: '', showCode: 'POP', salesman: 'keaton', salePrice: '50.00', popNqReason: 'Spouse' },
+        ],
+      },
+    ],
+    missingShows: [],
+  });
+  assert.equal(withReason.status, 'ready');
+  if (withReason.status === 'ready') {
+    assert.equal(withReason.snapshot.shows[0]?.entries[0]?.tourReasonCaptured, true);
+    assert.equal(withReason.snapshot.shows[0]?.entries[0]?.popNqReason, '');
+    const storedReasons = buildCallCenterReport({
+      records: reportRecords(withReason.snapshot),
+      showSelection: MANIFEST_SHEET_ID,
+      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      asOf: '2026-12-06',
+      team: null,
+    });
+    assert.equal(storedReasons.reasons.yes.lines.find((line) => line.reason === UNSPECIFIED_TOUR_REASON)?.count, 1);
+    assert.equal(storedReasons.reasons.pop.lines.find((line) => line.reason === 'Spouse')?.count, 1);
+    assert.equal(storedReasons.selected.purchases, 2);
+  }
+}
+assert.equal(readReportSnapshot({
+  syncedAt: '2026-12-03T04:00:00.000Z',
+  incomplete: false,
+  lastFailure: null,
+  snapshots: [{ spreadsheetId: MANIFEST_SPREADSHEET_ID, syncedAt: '2026-12-03T04:00:00.000Z', incomplete: false, showCount: 1, rowCount: 1 }],
+  shows: [
+    {
+      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      sheetId: MANIFEST_SHEET_ID,
+      tab: MANIFEST_TAB,
+      showStart: '2026-12-04',
+      showEnd: '2026-12-05',
+      range: 'A1:R20',
+      teamLeadCell: null,
+      coverage: snapshotCoverage,
+      outsideColumnRows: [],
+      counts: { headerRows: 1, blankRows: 0, sessionRows: 0, headingRows: 0, records: 1 },
+      records: [
+        { sourceRow: 4, sectionLabel: null, bookingId: 'UT-1', team: 'Phone West', confCxl: 'CONF', showCode: 'YES', salesman: 'Keaton', salePrice: '100.00', popNqReason: 4 },
+      ],
+    },
+  ],
+  missingShows: [],
+}).status, 'invalid');
+
+const reasonMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261208120000_report_tour_reasons.sql', import.meta.url), 'utf8');
+assert.equal(reasonMigration.includes('pop_nq_reason'), true);
+assert.equal(reasonMigration.includes('popNqReason'), true);
+assert.equal(reasonMigration.includes('reports.delayed'), true);
+assert.equal(reasonMigration.includes('report_show_released'), true);
+assert.equal(reasonMigration.includes('report_snapshot_duplicate_row'), true);
+assert.equal(reasonMigration.includes('grant execute'), false);
+assert.equal(reasonMigration.includes("'0 8,9 * * 1'"), false);
+assert.equal(reasonMigration.includes('paid_in_full'), false);
 
 console.log('show_report_checks_passed');

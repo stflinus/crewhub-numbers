@@ -203,6 +203,10 @@ function record(value: unknown): ManifestRecord | null {
   if (!(value.sectionLabel == null || typeof value.sectionLabel === 'string')) {
     return null;
   }
+  const tourReason = readTourReason(value);
+  if (!tourReason) {
+    return null;
+  }
   return {
     kind: 'record',
     sourceRow: value.sourceRow as number,
@@ -223,9 +227,24 @@ function record(value: unknown): ManifestRecord | null {
     showCode,
     salesman,
     salePrice,
-    popNqReason: '',
+    popNqReason: tourReason.reason,
+    tourReasonCaptured: tourReason.captured,
     notes: '',
   };
+}
+
+function readTourReason(value: Record<string, unknown>): { reason: string; captured: boolean } | null {
+  if (!Object.prototype.hasOwnProperty.call(value, 'popNqReason') || value.popNqReason === null) {
+    return { reason: '', captured: false };
+  }
+  if (typeof value.popNqReason !== 'string' || value.popNqReason.length > 500) {
+    return null;
+  }
+  const reason = value.popNqReason.trim();
+  if (reason.length > 500) {
+    return null;
+  }
+  return { reason, captured: true };
 }
 
 function show(value: unknown): SavedReportShow | null {

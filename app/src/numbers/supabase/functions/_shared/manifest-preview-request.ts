@@ -907,6 +907,7 @@ export function reportSnapshotPayload(opened: OpenedManifest) {
                 showCode: entry.showCode,
                 salesman: entry.salesman,
                 salePrice: entry.salePrice,
+                popNqReason: entry.popNqReason.trim(),
               },
             ]
           : [],

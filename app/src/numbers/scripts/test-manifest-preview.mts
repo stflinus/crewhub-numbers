@@ -15,6 +15,7 @@ import {
   cronSecretMatches,
   dispatchManifestRequest,
   mergeLockedManifestShows,
+  reportSnapshotPayload,
   readManifestImportAction,
   readManifestPaySave,
   readManifestSyncAction,
@@ -1118,6 +1119,61 @@ assert.deepEqual(
   ],
 );
 assert.equal(mergedShows[1]?.records[0]?.salePrice, '9.00');
+const reasonMerge = mergeLockedManifestShows(
+  [
+    {
+      sheetId: 11,
+      counts: { records: 2 },
+      records: [
+        { bookingId: 'KEEP', salePrice: '20.00', popNqReason: 'New reason' },
+        { bookingId: 'NEW', salePrice: '5.00', popNqReason: 'Spouse' },
+      ],
+    },
+  ],
+  [
+    {
+      sheetId: 11,
+      counts: { records: 1 },
+      records: [{ bookingId: 'KEEP', salePrice: '10.00', popNqReason: null }],
+    },
+  ],
+);
+assert.deepEqual(
+  reasonMerge[0]?.records.map((record) => [record.bookingId, record.salePrice, record.popNqReason]),
+  [
+    ['KEEP', '10.00', null],
+    ['NEW', '5.00', 'Spouse'],
+  ],
+);
+const reasonPayload = reportSnapshotPayload({
+  shows: [
+    {
+      tab: 'FL 11/18-11/19',
+      sheetId: 11,
+      range: 'A1:R20',
+      coverage: {
+        gridRows: 20,
+        gridColumns: 18,
+        requestedRows: 20,
+        requestedColumns: 18,
+        requestedRange: 'A1:R20',
+        complete: true,
+      },
+      outsideColumnRows: [],
+      teamLeadCell: null,
+      presenterName: 'Shane',
+      directorName: 'Shane',
+      headerNote: null,
+      counts: { headerRows: 1, blankRows: 0, sessionRows: 0, headingRows: 0, records: 1 },
+      entries: [{ ...attendedRecord('POP', 'Shane'), bookingId: 'B-9', sourceRow: 4, popNqReason: ' Spouse ' }],
+      showStart: '2026-11-18',
+      showEnd: '2026-11-19',
+    },
+  ],
+  missingShows: [],
+});
+assert.equal(reasonPayload.shows[0]?.records[0]?.popNqReason, 'Spouse');
+assert.equal(reasonPayload.shows[0]?.records.length, 1);
 const weeklySync = fs.readFileSync(new URL('../../../../supabase/migrations/20261207170000_manifest_weekly_sync.sql', import.meta.url), 'utf8');
 assert.equal(weeklySync.includes("at time zone 'America/Chicago'"), true);
 assert.equal(weeklySync.includes('extract(isodow from local_time.chicago) = 1'), true);

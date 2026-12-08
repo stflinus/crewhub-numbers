@@ -61,6 +61,8 @@ export type ManifestRecord = {
   salesman: string;
   salePrice: string;
   popNqReason: string;
+  /** False when a saved report was stored before the POP/NQ reason cell was kept. Omitted means the cell was read. */
+  tourReasonCaptured?: boolean;
   notes: string;
 };
 

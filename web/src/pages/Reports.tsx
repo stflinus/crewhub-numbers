@@ -14,24 +14,30 @@ import {
   type SavedReportSnapshot,
 } from '../../../app/src/numbers/lib/report-snapshot';
 import {
+  averageConfirmedPaidSale,
   averageWrittenSale,
   buildCallCenterReport,
   buildShowReport,
   callCenterShare,
   callCenterShowRate,
+  cancellationPercentage,
   CONFIRMED_PAID_NOTE,
   formatCents,
   formatPercent,
   formatRational,
   formatRationalCents,
+  officeMetric,
+  reduceRational,
   reportAsOf,
   selectionTitle,
+  tourReasonEntries,
   unavailableReportMetrics,
   type CallCenterMetrics as CallCenterMetricCounts,
   type ConfirmedRoadTeam,
   type MetricGroup,
   type ReportPayment,
   type ShowSelection,
+  type TourReasonCategory,
 } from '../../../app/src/numbers/lib/show-report';
 
 type ReportMode = 'road' | 'call-center';
@@ -58,6 +64,7 @@ export default function Reports() {
   const [presenter, setPresenter] = useState<string | null>(null);
   const [director, setDirector] = useState<string | null>(null);
   const [payments, setPayments] = useState<ReportPayment[]>([]);
+  const [officeStatus, setOfficeStatus] = useState<'ready' | 'unavailable'>('unavailable');
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -98,10 +105,12 @@ export default function Reports() {
         applyLoad(snapshot, teams);
         if (confirmations.state === 'ready') {
           setPayments(reportPayments(confirmations.rows));
+          setOfficeStatus('ready');
           setPaymentMessage(null);
         } else {
           setPayments([]);
-          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid sales are omitted.');
+          setOfficeStatus('unavailable');
+          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid, pending, and canceled amounts are omitted.');
         }
       }
     });
@@ -118,10 +127,12 @@ export default function Reports() {
     applyLoad(snapshot, teams);
     if (confirmations.state === 'ready') {
       setPayments(reportPayments(confirmations.rows));
+      setOfficeStatus('ready');
       setPaymentMessage(null);
     } else {
       setPayments([]);
-      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid sales are omitted.');
+      setOfficeStatus('unavailable');
+      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid, pending, and canceled amounts are omitted.');
     }
     setSyncMessage(result.state === 'ready' ? 'The saved report was updated.' : result.message);
     setSyncing(false);
@@ -166,6 +177,7 @@ export default function Reports() {
     director,
     headers: reportHeaders(state.snapshot),
     payments,
+    officeStatus,
   });
   const callCenter = buildCallCenterReport({
     records,
@@ -184,6 +196,18 @@ export default function Reports() {
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
   const title = mode === 'road' ? selectionTitle(showLabel, rep, teamName) : selectionTitle(showLabel, callTeam, null);
   const includedShows = mode === 'road' ? report.includedShows : callCenter.includedShows;
+  const fullCancellation = officeMetric(
+    report.officeStatus,
+    report.reconciliation.deals === 0
+      ? 'Unavailable. No written deals.'
+      : formatPercent({ n: report.reconciliation.canceledDeals, d: 1 }, { n: report.reconciliation.deals, d: 1 }),
+  );
+  const fullPaidAverage = officeMetric(
+    report.officeStatus,
+    report.reconciliation.paidDeals === 0
+      ? 'Unavailable. No confirmed paid deals.'
+      : formatRationalCents(reduceRational(report.reconciliation.paidSalesCents, report.reconciliation.paidDeals)),
+  );
   const repChoices = rep !== null && !report.repNames.includes(rep) ? [rep, ...report.repNames] : report.repNames;
 
   return (
@@ -320,9 +344,9 @@ export default function Reports() {
           </p>
         ) : null}
         {mode === 'road' ? (
-          <GroupMetrics group={report.selected} />
+          <GroupMetrics group={report.selected} officeStatus={report.officeStatus} />
         ) : (
-          <CallCenterMetrics metrics={callCenter.selected} />
+          <CallCenterMetrics metrics={callCenter.selected} reasons={callCenter.reasons} />
         )}
       </Card>
 
@@ -351,15 +375,21 @@ export default function Reports() {
                 ['NQ tours', String(report.reconciliation.nqTours)],
                 ['Written deals', String(report.reconciliation.deals)],
                 ['Written sales', formatCents(report.reconciliation.salesCents)],
-                ['Confirmed paid deals', String(report.reconciliation.paidDeals)],
-                ['Confirmed paid sales', formatCents(report.reconciliation.paidSalesCents)],
-                ['Late confirmed sales, already included above', formatCents(report.reconciliation.lateSalesCents)],
-                ['Confirmed sales with no confirmation time, already included above', formatCents(report.reconciliation.untimedPaidSalesCents)],
+                ['Confirmed paid deals', officeMetric(report.officeStatus, String(report.reconciliation.paidDeals))],
+                ['Confirmed paid sales', officeMetric(report.officeStatus, formatCents(report.reconciliation.paidSalesCents))],
+                ['Late confirmed sales, already included above', officeMetric(report.officeStatus, formatCents(report.reconciliation.lateSalesCents))],
+                ['Confirmed sales with no confirmation time, already included above', officeMetric(report.officeStatus, formatCents(report.reconciliation.untimedPaidSalesCents))],
+                ['Canceled deals', officeMetric(report.officeStatus, String(report.reconciliation.canceledDeals))],
+                ['Canceled sales', officeMetric(report.officeStatus, formatCents(report.reconciliation.canceledSalesCents))],
+                ['Cancellation percentage', fullCancellation],
+                ['Pending deals', officeMetric(report.officeStatus, String(report.reconciliation.pendingDeals))],
+                ['Pending sales', officeMetric(report.officeStatus, formatCents(report.reconciliation.pendingSalesCents))],
+                ['Average confirmed paid sale', fullPaidAverage],
                 ['Allocated written sales', formatCents(report.reconciliation.allocatedSalesCents)],
                 ['Unallocated written sales', formatCents(report.reconciliation.unallocatedSalesCents)],
               ]} />
               <p className="small">
-                Close percentage = written deal credit ÷ tour credit for that category. Confirmed paid sales are not added to that percentage. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷ written deal credit.
+                Close percentage = written deal credit ÷ tour credit for that category. Confirmed paid sales are not added to that percentage. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷ written deal credit. Cancellation percentage = canceled deal credit ÷ written deal credit. Pending sales include only office Pending deals. Canceled deals are not pending and are not confirmed paid. Average confirmed paid sale = confirmed paid sales ÷ confirmed paid deal credit.
               </p>
               <h3>Data exceptions</h3>
               {report.exceptions.length === 0 ? <Empty>No data exceptions.</Empty> : (
@@ -398,8 +428,10 @@ function ratioLabel(part: MetricGroup['tours'], whole: MetricGroup['tours'], emp
   return formatPercent(part, whole);
 }
 
-function GroupMetrics({ group }: { group: MetricGroup }) {
+function GroupMetrics({ group, officeStatus }: { group: MetricGroup; officeStatus: 'ready' | 'unavailable' }) {
   const average = averageWrittenSale(group);
+  const paidAverage = averageConfirmedPaidSale(group);
+  const cancellation = cancellationPercentage(group);
   return (
     <MetricList rows={[
       ['Tours', formatRational(group.tours)],
@@ -408,10 +440,16 @@ function GroupMetrics({ group }: { group: MetricGroup }) {
       ['NQ tours', formatRational(group.nqTours)],
       ['Written deals', formatRational(group.deals)],
       ['Written sales', formatRationalCents(group.sales)],
-      ['Confirmed paid deals', formatRational(group.paidDeals)],
-      ['Confirmed paid sales', formatRationalCents(group.paidSales)],
-      ['Late confirmed sales, already included above', formatRationalCents(group.lateSales)],
-      ['Confirmed sales with no confirmation time, already included above', formatRationalCents(group.untimedPaidSales)],
+      ['Confirmed paid deals', officeMetric(officeStatus, formatRational(group.paidDeals))],
+      ['Confirmed paid sales', officeMetric(officeStatus, formatRationalCents(group.paidSales))],
+      ['Late confirmed sales, already included above', officeMetric(officeStatus, formatRationalCents(group.lateSales))],
+      ['Confirmed sales with no confirmation time, already included above', officeMetric(officeStatus, formatRationalCents(group.untimedPaidSales))],
+      ['Canceled deals', officeMetric(officeStatus, formatRational(group.canceledDeals))],
+      ['Canceled sales', officeMetric(officeStatus, formatRationalCents(group.canceledSales))],
+      ['Cancellation percentage', officeMetric(officeStatus, cancellation ?? 'Unavailable. No written deals.')],
+      ['Pending deals', officeMetric(officeStatus, formatRational(group.pendingDeals))],
+      ['Pending sales', officeMetric(officeStatus, formatRationalCents(group.pendingSales))],
+      ['Average confirmed paid sale', officeMetric(officeStatus, paidAverage === null ? 'Unavailable. No confirmed paid deals.' : formatRationalCents(paidAverage))],
       ['Close percentage, all attended', ratioLabel(group.deals, group.tours, 'Unavailable. No attended tours.')],
       ['Close percentage, YES', ratioLabel(group.yesDeals, group.yesTours, 'Unavailable. No YES tours.')],
       ['Close percentage, POP', ratioLabel(group.popDeals, group.popTours, 'Unavailable. No POP tours.')],
@@ -423,30 +461,43 @@ function GroupMetrics({ group }: { group: MetricGroup }) {
   );
 }
 
-function CallCenterMetrics({ metrics }: { metrics: CallCenterMetricCounts }) {
+function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCounts; reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory } }) {
   const rate = callCenterShowRate(metrics);
   const share = (part: number) => callCenterShare(part, metrics.shown) ?? 'Unavailable. No shown tours.';
   return (
-    <MetricList rows={[
-      ['Confirmed appointments', String(metrics.confirmed)],
-      ['Shown tours', String(metrics.shown)],
-      ['Show rate', rate ?? 'Unavailable. No confirmed appointments.'],
-      ['YES tours', String(metrics.yes)],
-      ['POP tours', String(metrics.pop)],
-      ['NQ tours', String(metrics.nq)],
-      ['YES %', share(metrics.yes)],
-      ['POP %', share(metrics.pop)],
-      ['NQ %', share(metrics.nq)],
-      ['Purchase %', share(metrics.purchases)],
-      ['Confirmed paid sales', 'Listed with road reps. This view keeps written purchase counts.'],
-    ]} />
+    <>
+      <MetricList rows={[
+        ['Confirmed appointments', String(metrics.confirmed)],
+        ['Shown tours', String(metrics.shown)],
+        ['Show rate', rate ?? 'Unavailable. No confirmed appointments.'],
+        ['YES tours', String(metrics.yes)],
+        ['POP tours', String(metrics.pop)],
+        ['NQ tours', String(metrics.nq)],
+        ['YES %', share(metrics.yes)],
+        ['POP %', share(metrics.pop)],
+        ['NQ %', share(metrics.nq)],
+        ['Purchase %', share(metrics.purchases)],
+        ['Confirmed paid sales', 'Listed with road reps. This view keeps written purchase counts.'],
+      ]} />
+      <ReasonBreakdown title="YES tour reasons" category={reasons.yes} noneMessage="Unavailable. No YES tours." />
+      <ReasonBreakdown title="POP tour reasons" category={reasons.pop} noneMessage="Unavailable. No POP tours." />
+      <ReasonBreakdown title="NQ tour reasons" category={reasons.nq} noneMessage="Unavailable. No NQ tours." />
+    </>
+  );
+}
+
+function ReasonBreakdown({ title, category, noneMessage }: { title: string; category: TourReasonCategory; noneMessage: string }) {
+  const view = tourReasonEntries(category, noneMessage);
+  return (
+    <>
+      <h3>{title}</h3>
+      {view.message ? <p className="small">{view.message}</p> : null}
+      {view.lines.length > 0 ? <MetricList rows={view.lines.map((line) => [line.reason, line.value])} /> : null}
+    </>
   );
 }
 
 function unavailableNeed(metric: { name: string; needs: string }): string {
-  if (metric.name === 'Pending count') {
-    return 'Needs an office Pending status. Written deals stay written sales and are not counted as paid.';
-  }
   if (metric.name === 'Amount collected') {
     return 'Needs money collected. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.';
   }

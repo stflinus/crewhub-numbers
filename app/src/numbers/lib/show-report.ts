@@ -20,6 +20,10 @@ export type MetricGroup = {
   lateSales: Rational;
   untimedPaidDeals: Rational;
   untimedPaidSales: Rational;
+  canceledDeals: Rational;
+  canceledSales: Rational;
+  pendingDeals: Rational;
+  pendingSales: Rational;
 };
 
 export type UnavailableMetric = {
@@ -28,14 +32,6 @@ export type UnavailableMetric = {
 };
 
 export const unavailableReportMetrics: readonly UnavailableMetric[] = [
-  {
-    name: 'Cancellation percentage',
-    needs: 'An office Canceled status. CONF/CXL is the source appointment value.',
-  },
-  {
-    name: 'Pending count',
-    needs: 'A separate pending count. Written deals stay written sales. Confirmed paid sales are counted separately from Paid in Full status.',
-  },
   {
     name: 'Amount collected',
     needs: 'Money collected. AMOUNT is the sale price. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.',
@@ -119,7 +115,12 @@ export type ShowReport = {
     lateSalesCents: number;
     untimedPaidDeals: number;
     untimedPaidSalesCents: number;
+    canceledDeals: number;
+    canceledSalesCents: number;
+    pendingDeals: number;
+    pendingSalesCents: number;
   };
+  officeStatus: 'ready' | 'unavailable';
   selected: MetricGroup;
   reps: RepCredit[];
   repNames: string[];
@@ -290,6 +291,10 @@ function emptyGroup(): MetricGroup {
     lateSales: integer,
     untimedPaidDeals: integer,
     untimedPaidSales: integer,
+    canceledDeals: integer,
+    canceledSales: integer,
+    pendingDeals: integer,
+    pendingSales: integer,
   };
 }
 
@@ -300,6 +305,10 @@ type PaidCredit = {
   lateSales: Rational;
   untimedPaidDeals: Rational;
   untimedPaidSales: Rational;
+  canceledDeals: Rational;
+  canceledSales: Rational;
+  pendingDeals: Rational;
+  pendingSales: Rational;
 };
 
 const noPaid: PaidCredit = {
@@ -309,6 +318,10 @@ const noPaid: PaidCredit = {
   lateSales: integer,
   untimedPaidDeals: integer,
   untimedPaidSales: integer,
+  canceledDeals: integer,
+  canceledSales: integer,
+  pendingDeals: integer,
+  pendingSales: integer,
 };
 
 function addMetric(
@@ -335,6 +348,10 @@ function addMetric(
     lateSales: addRational(group.lateSales, paid.lateSales),
     untimedPaidDeals: addRational(group.untimedPaidDeals, paid.untimedPaidDeals),
     untimedPaidSales: addRational(group.untimedPaidSales, paid.untimedPaidSales),
+    canceledDeals: addRational(group.canceledDeals, paid.canceledDeals),
+    canceledSales: addRational(group.canceledSales, paid.canceledSales),
+    pendingDeals: addRational(group.pendingDeals, paid.pendingDeals),
+    pendingSales: addRational(group.pendingSales, paid.pendingSales),
   };
   if (showCode === 'YES') {
     next.yesTours = addRational(group.yesTours, tours);
@@ -354,6 +371,30 @@ export function averageWrittenSale(group: MetricGroup): Rational | null {
     return null;
   }
   return reduceRational(group.sales.n * group.deals.d, group.sales.d * group.deals.n);
+}
+
+/** Cancellation percentage = canceled deal credit ÷ written deal credit. */
+export function cancellationPercentage(group: MetricGroup): string | null {
+  if (group.deals.n === 0) {
+    return null;
+  }
+  return formatPercent(group.canceledDeals, group.deals);
+}
+
+/** Average confirmed paid sale = confirmed paid sales ÷ confirmed paid deal credit. */
+export function averageConfirmedPaidSale(group: MetricGroup): Rational | null {
+  if (group.paidDeals.n === 0) {
+    return null;
+  }
+  return reduceRational(group.paidSales.n * group.paidDeals.d, group.paidSales.d * group.paidDeals.n);
+}
+
+export const OFFICE_STATUS_UNAVAILABLE = 'Unavailable. Office deal status could not be loaded.';
+export const TOUR_REASON_NOT_STORED = 'Unavailable. Tour reasons were not stored in this saved report.';
+export const UNSPECIFIED_TOUR_REASON = 'Unspecified';
+
+export function officeMetric(status: 'ready' | 'unavailable', ready: string): string {
+  return status === 'ready' ? ready : OFFICE_STATUS_UNAVAILABLE;
 }
 
 function repAllowed(
@@ -395,6 +436,43 @@ export type CallCenterMetrics = {
   purchases: number;
 };
 
+export type TourReasonLine = {
+  reason: string;
+  count: number;
+  percentage: string | null;
+};
+
+export type TourReasonCategory = {
+  available: boolean;
+  total: number;
+  lines: TourReasonLine[];
+};
+
+export type TourReasonReport = {
+  yes: TourReasonCategory;
+  pop: TourReasonCategory;
+  nq: TourReasonCategory;
+};
+
+export function tourReasonEntries(
+  category: TourReasonCategory,
+  noneMessage: string,
+): { message: string | null; lines: { reason: string; value: string }[] } {
+  if (!category.available) {
+    return { message: TOUR_REASON_NOT_STORED, lines: [] };
+  }
+  if (category.total === 0) {
+    return { message: noneMessage, lines: [{ reason: 'Occurrences', value: '0' }] };
+  }
+  return {
+    message: null,
+    lines: category.lines.map((line) => ({
+      reason: line.reason,
+      value: `${line.count} (${line.percentage ?? noneMessage})`,
+    })),
+  };
+}
+
 export function callCenterTeamName(team: string): string {
   const trimmed = team.trim();
   return trimmed === '' ? UNASSIGNED_CALL_CENTER_TEAM : trimmed;
@@ -427,7 +505,7 @@ export function buildCallCenterReport(input: {
   presenter?: string | null;
   director?: string | null;
   headers?: readonly ShowHeaderAssignment[];
-}): { teamNames: string[]; selected: CallCenterMetrics; includedShows: string[] } {
+}): { teamNames: string[]; selected: CallCenterMetrics; includedShows: string[]; reasons: TourReasonReport } {
   const selection = input.showSelection ?? 'ytd';
   const asOf = input.asOf ?? '2026-11-29';
   const headers = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
@@ -437,6 +515,22 @@ export function buildCallCenterReport(input: {
   const names = new Set<string>();
   const showNames = new Set<string>();
   const selected: CallCenterMetrics = { confirmed: 0, shown: 0, yes: 0, pop: 0, nq: 0, purchases: 0 };
+  const reasonBuckets: Record<'YES' | 'POP' | 'NQ', Map<string, number>> = {
+    YES: new Map(),
+    POP: new Map(),
+    NQ: new Map(),
+  };
+  const reasonMissing: Record<'YES' | 'POP' | 'NQ', boolean> = { YES: false, POP: false, NQ: false };
+  const recordReason = (showCode: 'YES' | 'POP' | 'NQ', source: ShowTaggedRecord) => {
+    if (source.tourReasonCaptured === false) {
+      reasonMissing[showCode] = true;
+      return;
+    }
+    const stored = source.popNqReason.trim();
+    const reason = stored === '' ? UNSPECIFIED_TOUR_REASON : stored;
+    const bucket = reasonBuckets[showCode];
+    bucket.set(reason, (bucket.get(reason) ?? 0) + 1);
+  };
   for (const record of included) {
     if (typeof record.showName === 'string' && record.showName !== '') {
       showNames.add(record.showName);
@@ -458,10 +552,32 @@ export function buildCallCenterReport(input: {
     } else {
       continue;
     }
+    recordReason(record.showCode, record);
     if (salePriceCents(record.salePrice) !== null) {
       selected.purchases += 1;
     }
   }
+  const reasonCategory = (showCode: 'YES' | 'POP' | 'NQ', total: number): TourReasonCategory => {
+    if (reasonMissing[showCode]) {
+      return { available: false, total, lines: [] };
+    }
+    const bucket = reasonBuckets[showCode];
+    if (total > 0 && !bucket.has(UNSPECIFIED_TOUR_REASON)) {
+      bucket.set(UNSPECIFIED_TOUR_REASON, 0);
+    }
+    const lines = [...bucket.entries()]
+      .map(([reason, count]) => ({
+        reason,
+        count,
+        percentage: total === 0 ? null : formatPercent({ n: count, d: 1 }, { n: total, d: 1 }),
+      }))
+      .sort((left, right) => {
+        if (left.reason === UNSPECIFIED_TOUR_REASON) return 1;
+        if (right.reason === UNSPECIFIED_TOUR_REASON) return -1;
+        return left.reason.localeCompare(right.reason);
+      });
+    return { available: true, total, lines };
+  };
   selected.shown = selected.yes + selected.pop + selected.nq;
   const teamNames = [...names].filter((name) => name !== UNASSIGNED_CALL_CENTER_TEAM).sort((left, right) => left.localeCompare(right));
   if (names.has(UNASSIGNED_CALL_CENTER_TEAM)) {
@@ -471,6 +587,11 @@ export function buildCallCenterReport(input: {
     teamNames,
     selected,
     includedShows: [...showNames].sort((left, right) => left.localeCompare(right)),
+    reasons: {
+      yes: reasonCategory('YES', selected.yes),
+      pop: reasonCategory('POP', selected.pop),
+      nq: reasonCategory('NQ', selected.nq),
+    },
   };
 }
 
@@ -595,6 +716,7 @@ export function buildShowReport(input: {
   director?: string | null;
   headers?: readonly ShowHeaderAssignment[];
   payments?: readonly ReportPayment[];
+  officeStatus?: 'ready' | 'unavailable';
 }): ShowReport {
   const teamsByName = new Map<string, ConfirmedRoadTeam>();
   for (const mapping of input.mappings) {
@@ -755,10 +877,16 @@ export function buildShowReport(input: {
   let lateSalesCents = 0;
   let untimedPaidDeals = 0;
   let untimedPaidSalesCents = 0;
+  let canceledDeals = 0;
+  let canceledSalesCents = 0;
+  let pendingDeals = 0;
+  let pendingSalesCents = 0;
   let selected = emptyGroup();
+  const officeStatus = input.officeStatus ?? (input.payments === undefined ? 'unavailable' : 'ready');
+  const officePayments = officeStatus === 'ready' ? (input.payments ?? []) : [];
   const paymentsByBooking = new Map<string, ReportPayment>();
   const conflictingPayments = new Set<string>();
-  for (const payment of input.payments ?? []) {
+  for (const payment of officePayments) {
     const key = `${payment.spreadsheetId}:${payment.sheetId}:${payment.bookingId}`;
     const existing = paymentsByBooking.get(key);
     if (!existing) {
@@ -826,52 +954,89 @@ export function buildShowReport(input: {
     }
     const paymentKey = `${record.spreadsheetId ?? ''}:${record.sheetId ?? ''}:${record.bookingId}`;
     const payment = conflictingPayments.has(paymentKey) ? undefined : paymentsByBooking.get(paymentKey);
-    let rowPaid: { cents: number; late: boolean; untimed: boolean } | null = null;
-    if (payment && payment.status === 'paid_in_full' && !countedPayments.has(paymentKey)) {
+    let rowStatus: PaidCredit = noPaid;
+    if (payment && !countedPayments.has(paymentKey) && (payment.status === 'paid_in_full' || deal)) {
       countedPayments.add(paymentKey);
-      const week = commissionWeek(record.showStart, record.showEnd);
-      const timing = commissionPaymentTiming({
-        weekEnd: week?.weekEnd ?? null,
-        paidAt: payment.paidAt ? new Date(payment.paidAt) : null,
-      });
-      rowPaid = {
-        cents: payment.saleCents,
-        late: timing === 'late',
-        untimed: timing !== 'in_period' && timing !== 'late',
-      };
-      paidDeals += 1;
-      paidSalesCents += payment.saleCents;
-      if (rowPaid.late) {
-        lateDeals += 1;
-        lateSalesCents += payment.saleCents;
+      const dealShare = reduceRational(1, 1);
+      if (payment.status === 'paid_in_full') {
+        const week = commissionWeek(record.showStart, record.showEnd);
+        const timing = commissionPaymentTiming({
+          weekEnd: week?.weekEnd ?? null,
+          paidAt: payment.paidAt ? new Date(payment.paidAt) : null,
+        });
+        const late = timing === 'late';
+        const untimed = timing !== 'in_period' && timing !== 'late';
+        rowStatus = {
+          ...noPaid,
+          paidDeals: dealShare,
+          paidSales: reduceRational(payment.saleCents, 1),
+          lateDeals: late ? dealShare : integer,
+          lateSales: late ? reduceRational(payment.saleCents, 1) : integer,
+          untimedPaidDeals: untimed ? dealShare : integer,
+          untimedPaidSales: untimed ? reduceRational(payment.saleCents, 1) : integer,
+        };
+        paidDeals += 1;
+        paidSalesCents += payment.saleCents;
+        if (late) {
+          lateDeals += 1;
+          lateSalesCents += payment.saleCents;
+        }
+        if (untimed) {
+          untimedPaidDeals += 1;
+          untimedPaidSalesCents += payment.saleCents;
+        }
+        if (deal && price !== payment.saleCents) {
+          exceptions.push({
+            sourceRow: record.sourceRow,
+            bookingId: record.bookingId,
+            sheetId: record.sheetId,
+            reason: 'The confirmed paid sale price differs from the written sale price. The two amounts stay separate and are not added together.',
+            salesCents: 0,
+          });
+        }
+      } else if (payment.status === 'canceled') {
+        rowStatus = {
+          ...noPaid,
+          canceledDeals: dealShare,
+          canceledSales: reduceRational(payment.saleCents, 1),
+        };
+        canceledDeals += 1;
+        canceledSalesCents += payment.saleCents;
+      } else {
+        rowStatus = {
+          ...noPaid,
+          pendingDeals: dealShare,
+          pendingSales: reduceRational(payment.saleCents, 1),
+        };
+        pendingDeals += 1;
+        pendingSalesCents += payment.saleCents;
       }
-      if (rowPaid.untimed) {
-        untimedPaidDeals += 1;
-        untimedPaidSalesCents += payment.saleCents;
-      }
-      if (deal && price !== payment.saleCents) {
+      if (payment.status !== 'paid_in_full' && price !== payment.saleCents) {
         exceptions.push({
           sourceRow: record.sourceRow,
           bookingId: record.bookingId,
           sheetId: record.sheetId,
-          reason: 'The confirmed paid sale price differs from the written sale price. The two amounts stay separate and are not added together.',
+          reason: 'The office sale price differs from the written sale price. Pending and canceled amounts stay separate from written sales.',
           salesCents: 0,
         });
       }
     }
     const paidForShare = (share: number): PaidCredit => {
-      if (!rowPaid) {
+      if (rowStatus === noPaid) {
         return noPaid;
       }
-      const dealShare = reduceRational(1, share);
-      const saleShare = reduceRational(rowPaid.cents, share);
+      const scale = (value: Rational): Rational => (value.n === 0 ? integer : reduceRational(value.n, value.d * share));
       return {
-        paidDeals: dealShare,
-        paidSales: saleShare,
-        lateDeals: rowPaid.late ? dealShare : integer,
-        lateSales: rowPaid.late ? saleShare : integer,
-        untimedPaidDeals: rowPaid.untimed ? dealShare : integer,
-        untimedPaidSales: rowPaid.untimed ? saleShare : integer,
+        paidDeals: scale(rowStatus.paidDeals),
+        paidSales: scale(rowStatus.paidSales),
+        lateDeals: scale(rowStatus.lateDeals),
+        lateSales: scale(rowStatus.lateSales),
+        untimedPaidDeals: scale(rowStatus.untimedPaidDeals),
+        untimedPaidSales: scale(rowStatus.untimedPaidSales),
+        canceledDeals: scale(rowStatus.canceledDeals),
+        canceledSales: scale(rowStatus.canceledSales),
+        pendingDeals: scale(rowStatus.pendingDeals),
+        pendingSales: scale(rowStatus.pendingSales),
       };
     };
 
@@ -1051,7 +1216,12 @@ export function buildShowReport(input: {
       lateSalesCents,
       untimedPaidDeals,
       untimedPaidSalesCents,
+      canceledDeals,
+      canceledSalesCents,
+      pendingDeals,
+      pendingSalesCents,
     },
+    officeStatus,
     selected,
     reps: visibleReps,
     repNames: [...spellings.keys()].map((key) => displayFor(key)).sort((left, right) => left.localeCompare(right)),
