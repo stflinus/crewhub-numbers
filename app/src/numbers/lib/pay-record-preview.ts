@@ -1,4 +1,5 @@
 import { VERIFIED_MANIFEST_SHOWS } from '../supabase/functions/_shared/manifest-source';
+import { commissionPaymentTiming, commissionPeriodExplanation } from './commission-cutoff';
 import type { ManifestPotential } from './parse-manifest-potential';
 import { salePriceCents } from './show-report';
 import { formatPotentialWeek } from './potential-weeks';
@@ -123,7 +124,17 @@ export function buildPayRecords(
   });
 }
 
-export function namePotentialTotals(lines: readonly PayRecordLine[]): NameWeekTotal[] {
+export type PeriodPayment = {
+  sheetId: number;
+  bookingId: string;
+  status: 'pending' | 'paid_in_full' | 'canceled';
+  paidAt: string | null;
+};
+
+export function namePotentialTotals(
+  lines: readonly PayRecordLine[],
+  payments?: readonly PeriodPayment[],
+): NameWeekTotal[] {
   const groups = new Map<string, NameWeekBucket>();
   for (const line of lines) {
     const quote = line.quote;
@@ -144,13 +155,21 @@ export function namePotentialTotals(lines: readonly PayRecordLine[]): NameWeekTo
         included: 0,
       };
       const share = quote.shareCents?.[index];
-      if (assigned && share !== undefined) {
+      const payment = payments?.find((item) => item.sheetId === line.deal.sheetId && item.bookingId === line.deal.bookingId);
+      const timing =
+        payments === undefined
+          ? null
+          : commissionPaymentTiming({
+              weekEnd: assigned ? quote.weekEnd : null,
+              paidAt: payment?.status === 'paid_in_full' && payment.paidAt ? new Date(payment.paidAt) : null,
+            });
+      if (assigned && share !== undefined && timing !== 'late' && timing !== 'unconfirmed' && timing !== 'week_not_assigned') {
         current.potentialCents = (current.potentialCents ?? 0) + share;
         current.included += 1;
       } else {
         current.excluded.push({
           bookingId: line.deal.bookingId,
-          explanation: assigned ? quote.explanation : 'Week not assigned',
+          explanation: timing && timing !== 'in_period' ? commissionPeriodExplanation(timing) : assigned ? quote.explanation : 'Week not assigned',
         });
       }
       groups.set(key, current);

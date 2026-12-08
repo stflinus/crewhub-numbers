@@ -146,6 +146,8 @@ npx supabase functions deploy manage-account
      );
    $$);
    ```
+The manifest sync is separate from that reminder job. Migration `20261207170000_manifest_weekly_sync.sql` schedules `crewhub-manifest-monday` for Monday 3:00 AM America/Chicago. The database clock is UTC, so the job is offered at both 08:00 and 09:00 UTC and runs only when the Chicago time is Monday 03:00. It calls `manifest-sync` with the server-side `CRON_SECRET`. Deploy that function with JWT verification off. The admin sync button stays on `manifest-preview` and uses the signed-in admin.
+
 Each person turns notifications on for their own device under **Account → Turn on
 notifications**. On iPhone they must first add the app to the Home Screen
 (Share → Add to Home Screen) and open it from there.

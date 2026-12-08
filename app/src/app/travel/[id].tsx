@@ -11,7 +11,7 @@ import { formatDateTime, formatRange } from '../../lib/dates';
 import { reportError } from '../../lib/errors';
 import { openFile } from '../../lib/files';
 import { supabase } from '../../lib/supabase';
-import { HOTEL_LABEL, ITEM_LABEL, ItemStatus, TripDocument } from '../../lib/types';
+import { FLIGHT_DIRECTION_LABEL, FLIGHT_STATUS_LABEL, HOTEL_LABEL, ITEM_LABEL, ItemStatus, TripDocument } from '../../lib/types';
 import * as WebBrowser from 'expo-web-browser';
 
 const toneOf = (st: string) => (st === 'complete' || st === 'booked' ? 'green' : st === 'missing' || st === 'none' ? 'red' : st === 'not_required' ? 'grey' : 'amber');
@@ -98,14 +98,14 @@ export default function TripScreen() {
         {tripFlights.length === 0 ? <Empty>{trip.flights_required ? 'Flights are needed but none are booked yet.' : 'No flights for this trip.'}</Empty>
           : tripFlights.map((f, i) => (
             <Row key={f.id} last={i === tripFlights.length - 1}
-              title={`${f.person_id === me?.id ? 'You' : personName(f.person_id)} · ${f.direction === 'return' ? 'Return' : f.direction === 'outbound' ? 'Outbound' : 'Flight'}`}
+              title={`${f.person_id === me?.id ? 'You' : personName(f.person_id)} · ${FLIGHT_DIRECTION_LABEL[f.direction]}`}
               sub={[
                 [f.airline, f.flight_number].filter(Boolean).join(' '),
                 [f.depart_airport, f.arrive_airport].filter(Boolean).join(' → '),
                 f.depart_at ? formatDateTime(f.depart_at) : null,
                 f.confirmation ? `Conf. ${f.confirmation}` : null,
               ].filter(Boolean).join(' · ')}
-              right={<Badge tone={f.status === 'booked' ? 'green' : f.status === 'cancelled' ? 'grey' : 'amber'}>{f.status}</Badge>} />
+              right={<Badge tone={f.status === 'booked' ? 'green' : f.status === 'cancelled' ? 'grey' : 'amber'}>{FLIGHT_STATUS_LABEL[f.status]}</Badge>} />
           ))}
       </Card>
 

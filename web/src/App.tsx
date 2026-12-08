@@ -89,8 +89,8 @@ export default function App() {
           <Route path="time-off" element={<TimeOffPage />} />
           <Route path="help-desk" element={<HelpDesk />} />
           <Route path="help-desk/:id" element={<TicketDetail />} />
-          <Route path="reports" element={<Only roles={['admin']}><Reports /></Only>} />
-          <Route path="deals" element={<Only roles={['admin']}><Deals /></Only>} />
+          <Route path="reports" element={<Only roles={['admin', 'support', 'rep', 'team_lead']}><Reports /></Only>} />
+          <Route path="deals" element={<Only roles={['admin', 'support']}><Deals /></Only>} />
           <Route path="profit-loss" element={<Only roles={['admin']}><ProfitLoss /></Only>} />
           <Route path="people" element={<Only roles={['admin']}><People /></Only>} />
           <Route path="teams" element={<Only roles={['admin']}><Teams /></Only>} />

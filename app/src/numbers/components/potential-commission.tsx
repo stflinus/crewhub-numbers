@@ -4,12 +4,13 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-nat
 import { screenMessages } from '../lib/access';
 import { useEmployeeSession } from '../lib/employee-session';
 import { loadPotentialCommission } from '../lib/load-commission';
+import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { formatCommissionCents, type PotentialCommission } from '../lib/parse-commission';
-import { potentialWeekGroups } from '../lib/potential-weeks';
+import { potentialWeekGroups, type WeekPayment } from '../lib/potential-weeks';
 
 type LoadState =
   | { status: 'loading' }
-  | { status: 'ready'; rows: PotentialCommission[] }
+  | { status: 'ready'; rows: PotentialCommission[]; payments: Map<string, WeekPayment>; paymentMessage: string | null }
   | { status: 'error'; message: string };
 
 function eligibilityLabel(value: PotentialCommission['approvalEligibility']): string {
@@ -26,7 +27,7 @@ export function PotentialCommissionList() {
     if (!session.accountId) return;
     let cancelled = false;
     const key = session.accountId;
-    void loadPotentialCommission().then((result) => {
+    void Promise.all([loadPotentialCommission(), loadPaymentConfirmations()]).then(([result, confirmations]) => {
       if (cancelled) {
         return;
       }
@@ -43,7 +44,24 @@ export function PotentialCommissionList() {
         });
         return;
       }
-      setLoaded({ key, state: { status: 'ready', rows: result.rows } });
+      const payments = new Map<string, WeekPayment>();
+      if (confirmations.state === 'ready') {
+        for (const row of confirmations.rows) {
+          payments.set(row.dealId, { status: row.status, paidAt: row.paidAt });
+        }
+      }
+      setLoaded({
+        key,
+        state: {
+          status: 'ready',
+          rows: result.rows,
+          payments,
+          paymentMessage:
+            confirmations.state === 'ready'
+              ? null
+              : 'Payment confirmations are unavailable. Commission period totals leave out every contract until they load.',
+        },
+      });
     });
     return () => {
       cancelled = true;
@@ -69,10 +87,14 @@ export function PotentialCommissionList() {
   }
 
   const note = screenMessages('pay', session.roles)[0] ?? '';
-  const weeks = potentialWeekGroups(state.rows);
+  const weeks = potentialWeekGroups(state.rows, state.payments);
   return (
     <ScrollView contentContainerStyle={weeks.length === 0 ? styles.container : styles.list}>
       <Text style={styles.note}>{note}</Text>
+      <Text style={styles.detail}>
+        A contract counts in this period only when it is marked Paid in Full by Friday 5:00 PM Central. A later mark stays out of that period and is not assigned to a later period.
+      </Text>
+      {state.paymentMessage ? <Text style={styles.detail}>{state.paymentMessage}</Text> : null}
       {weeks.length === 0 ? (
         <Text style={styles.message}>No commission was returned.</Text>
       ) : (

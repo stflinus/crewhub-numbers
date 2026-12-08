@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
+import { commissionCutoffInstant, commissionPaymentTiming } from '../lib/commission-cutoff.ts';
+import { interpretPaymentConfirmations } from '../lib/payment-confirmations.ts';
+import { reportReleaseFriday, reportWeekReleased } from '../lib/report-delay.ts';
+import { readShowHeaderRoles } from '../lib/show-header-roles.ts';
 import {
   averageWrittenSale,
   buildCallCenterReport,
@@ -237,7 +241,8 @@ assert.equal(incomplete.reconciliation.salesCents, 10000);
 assert.equal(incomplete.exceptions.some((exception) => exception.reason.includes('tab size')), true);
 
 const reportUi = fs.readFileSync(new URL('../components/show-report.tsx', import.meta.url), 'utf8');
-assert.equal(reportUi.includes('Demo: written deals counted as paid.'), true);
+assert.equal(reportUi.includes('Demo: written deals counted as paid.'), false);
+assert.equal(reportUi.includes('CONFIRMED_PAID_NOTE'), true);
 assert.equal(reportUi.includes('Testing assumption'), false);
 assert.equal(reportUi.includes('Office statuses are not changed'), false);
 assert.equal(reportUi.includes('Selected group'), false);
@@ -255,7 +260,7 @@ assert.equal(reportUi.includes('callCenterTeam'), false);
 assert.equal(reportUi.includes('client_email'), false);
 const reportScreen = fs.readFileSync(new URL('../app/(app)/reports.tsx', import.meta.url), 'utf8');
 assert.equal(reportScreen.includes('ShowReportPanel'), true);
-assert.equal(reportScreen.includes("hasRole(roles, 'admin')"), true);
+assert.equal(reportScreen.includes("hasRole(session.roles, 'admin')"), true);
 assert.equal(reportScreen.includes('four weeks behind') === false, true);
 
 const leadRows = [
@@ -687,7 +692,7 @@ assert.equal(roadControls.includes('label="Road team"'), true);
 assert.equal(roadControls.includes('label="Rep"'), true);
 const callCenterCall = reportUi.slice(reportUi.indexOf('buildCallCenterReport({'), reportUi.indexOf('const selectedShow'));
 assert.equal(callCenterCall.includes('teamId'), false);
-assert.equal(callCenterCall.includes('rep'), false);
+assert.equal(/\brep\b/.test(callCenterCall), false);
 
 assert.equal(callCenterTeamName(' North '), 'North');
 assert.equal(callCenterTeamName('North/East'), 'North/East');
@@ -1111,5 +1116,218 @@ const separated = buildShowReport({
 assert.equal(separated.reconciliation.salesCents, 1000);
 assert.deepEqual(separated.repNames, ['Shane']);
 assert.equal(shaneOnly.repNames.includes('says he was lied to'), false);
+assert.equal(saved.status === 'ready' && saved.snapshot.shows[0]?.headerInspected, false);
+
+assert.equal(commissionCutoffInstant('2026-11-20').toISOString(), '2026-11-20T23:00:00.000Z');
+assert.equal(commissionCutoffInstant('2026-07-31').toISOString(), '2026-07-31T22:00:00.000Z');
+assert.equal(commissionPaymentTiming({ weekEnd: '2026-11-20', paidAt: new Date('2026-11-20T22:59:59.000Z') }), 'in_period');
+assert.equal(commissionPaymentTiming({ weekEnd: '2026-11-20', paidAt: new Date('2026-11-20T23:00:00.000Z') }), 'in_period');
+assert.equal(commissionPaymentTiming({ weekEnd: '2026-11-20', paidAt: new Date('2026-11-20T23:00:01.000Z') }), 'late');
+assert.equal(commissionPaymentTiming({ weekEnd: '2026-11-20', paidAt: null }), 'unconfirmed');
+assert.equal(commissionPaymentTiming({ weekEnd: null, paidAt: new Date('2026-11-20T22:00:00.000Z') }), 'week_not_assigned');
+
+function blankHeader(rows = 12): string[][] {
+  return Array.from({ length: rows }, () => []);
+}
+const newerHeader = blankHeader();
+newerHeader[8][18] = 'Location';
+newerHeader[9][17] = 'Shane';
+newerHeader[11][4] = 'Shane';
+const newerRead = readShowHeaderRoles(newerHeader);
+assert.equal(newerRead.presenterName, 'Shane');
+assert.equal(newerRead.directorName, 'Shane');
+assert.equal(newerRead.headerNote, '');
+const olderHeader = blankHeader();
+olderHeader[8][17] = 'Location';
+olderHeader[9][16] = 'Mike';
+olderHeader[11][4] = 'Mike';
+const olderRead = readShowHeaderRoles(olderHeader);
+assert.equal(olderRead.presenterName, 'Mike');
+assert.equal(olderRead.directorName, 'Mike');
+assert.equal(olderRead.headerNote, '');
+const mismatchedHeader = blankHeader();
+mismatchedHeader[8][17] = 'Location';
+mismatchedHeader[9][16] = 'Mike';
+mismatchedHeader[11][4] = 'Shane';
+const mismatched = readShowHeaderRoles(mismatchedHeader);
+assert.equal(mismatched.presenterName, 'Shane');
+assert.equal(mismatched.directorName, 'Shane');
+assert.equal(mismatched.headerNote.includes('use E12'), true);
+const podiumHeader = blankHeader();
+podiumHeader[7][1] = 'Podium speaker';
+podiumHeader[7][2] = 'Shane';
+podiumHeader[8][18] = 'Location';
+podiumHeader[9][17] = 'Shane';
+podiumHeader[11][4] = 'Shane';
+const podium = readShowHeaderRoles(podiumHeader);
+assert.equal(podium.presenterName, 'Shane');
+assert.equal(podium.directorName, 'Shane');
+assert.equal(podium.headerNote.includes('Podium speaker'), true);
+const blankLead = blankHeader();
+blankLead[11][4] = 'Shane / Roger';
+const ambiguous = readShowHeaderRoles(blankLead);
+assert.equal(ambiguous.presenterName, null);
+assert.equal(ambiguous.directorName, null);
+assert.equal(ambiguous.headerNote.includes('not one presenter'), true);
+const headerSource = fs.readFileSync(new URL('../supabase/functions/_shared/show-header-roles.ts', import.meta.url), 'utf8');
+const directorTodo = headerSource.indexOf('TODO: CONFIRM WITH MIKE — The director is provisionally the same person as the presenter');
+const directorAssignment = headerSource.indexOf('const directorName = lead.name');
+assert.equal(directorTodo >= 0 && directorAssignment > directorTodo, true);
+
+const seminarRow = {
+  ...record({ sourceRow: 16, bookingId: 'B-1', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '$100.00' }),
+  spreadsheetId: 'sheet-aaaa',
+  sheetId: 11,
+  showName: 'A',
+  showStart: '2026-11-18',
+  showEnd: '2026-11-19',
+};
+function paidReport(paidAt: string | null, extra: { saleCents?: number; status?: 'pending' | 'paid_in_full' | 'canceled' } = {}) {
+  return buildShowReport({
+    records: [seminarRow],
+    mappings: [],
+    rep: null,
+    teamId: null,
+    outsideColumnRows: [],
+    coverage: null,
+    payments: [{
+      spreadsheetId: 'sheet-aaaa',
+      sheetId: 11,
+      bookingId: 'B-1',
+      status: extra.status ?? 'paid_in_full',
+      saleCents: extra.saleCents ?? 10000,
+      paidAt,
+    }],
+  });
+}
+const beforeCutoff = paidReport('2026-11-20T22:59:59.000Z');
+const atCutoff = paidReport('2026-11-20T23:00:00.000Z');
+const afterCutoff = paidReport('2026-11-20T23:00:01.000Z');
+const untimed = paidReport(null);
+assert.equal(beforeCutoff.reconciliation.salesCents, 10000);
+assert.equal(beforeCutoff.reconciliation.deals, 1);
+assert.equal(beforeCutoff.reconciliation.paidDeals, 1);
+assert.equal(beforeCutoff.reconciliation.paidSalesCents, 10000);
+assert.equal(beforeCutoff.reconciliation.lateDeals, 0);
+assert.equal(atCutoff.reconciliation.lateDeals, 0);
+assert.equal(atCutoff.reconciliation.paidSalesCents, 10000);
+assert.equal(afterCutoff.reconciliation.salesCents, 10000);
+assert.equal(afterCutoff.reconciliation.paidDeals, 1);
+assert.equal(afterCutoff.reconciliation.paidSalesCents, 10000);
+assert.equal(afterCutoff.reconciliation.lateDeals, 1);
+assert.equal(afterCutoff.reconciliation.lateSalesCents, 10000);
+assert.equal(untimed.reconciliation.paidDeals, 1);
+assert.equal(untimed.reconciliation.untimedPaidDeals, 1);
+assert.equal(untimed.reconciliation.lateDeals, 0);
+const shanePaid = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: 'Shane',
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' }],
+});
+assert.deepEqual(shanePaid.selected.paidDeals, { n: 1, d: 2 });
+assert.deepEqual(shanePaid.selected.paidSales, { n: 5000, d: 1 });
+assert.equal(shanePaid.reconciliation.paidDeals, 1);
+const doubled = buildShowReport({
+  records: [seminarRow, seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' }],
+});
+assert.equal(doubled.reconciliation.paidDeals, 1);
+assert.equal(doubled.reconciliation.paidSalesCents, 10000);
+const conflicted = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'B-1', status: 'paid_in_full', saleCents: 20000, paidAt: '2026-11-20T22:00:00.000Z' },
+  ],
+});
+assert.equal(conflicted.reconciliation.paidDeals, 0);
+assert.equal(conflicted.exceptions.some((exception) => exception.reason.includes('not counted')), true);
+const differentPrice = paidReport('2026-11-20T22:00:00.000Z', { saleCents: 9000 });
+assert.equal(differentPrice.reconciliation.salesCents, 10000);
+assert.equal(differentPrice.reconciliation.paidSalesCents, 9000);
+assert.equal(differentPrice.exceptions.some((exception) => exception.reason.includes('stay separate')), true);
+const pendingOnly = paidReport(null, { status: 'pending' });
+assert.equal(pendingOnly.reconciliation.paidDeals, 0);
+assert.equal(pendingOnly.reconciliation.salesCents, 10000);
+const roleReport = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: null, headerNote: 'Director is not labeled above the blue line.', headerInspected: true }],
+  presenter: 'Ada',
+});
+assert.equal(roleReport.reconciliation.tours, 1);
+const otherPresenter = buildShowReport({
+  records: [seminarRow],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: [{ spreadsheetId: 'sheet-aaaa', sheetId: 11, presenterName: 'Ada', directorName: null, headerNote: null, headerInspected: true }],
+  presenter: 'Noah',
+});
+assert.equal(otherPresenter.reconciliation.tours, 0);
+
+const confirmation = interpretPaymentConfirmations([{
+  deal_id: '11111111-1111-4111-8111-111111111111',
+  spreadsheet_id: 'sheet-aaaa',
+  sheet_id: 11,
+  booking_id: 'B-1',
+  confirmed_status: 'paid_in_full',
+  sale_price: '100.00',
+  paid_in_full_at: '2026-11-20T23:00:00.000Z',
+  confirmed_by_code: 'SUP-1',
+}]);
+assert.equal(confirmation.status, 'ready');
+const numericPrice = interpretPaymentConfirmations([{
+  deal_id: '11111111-1111-4111-8111-111111111111',
+  spreadsheet_id: 'sheet-aaaa',
+  sheet_id: 11,
+  booking_id: 'B-1',
+  confirmed_status: 'pending',
+  sale_price: 7354.76,
+  paid_in_full_at: null,
+  confirmed_by_code: null,
+}]);
+assert.equal(numericPrice.status, 'ready');
+if (numericPrice.status === 'ready') assert.equal(numericPrice.rows[0]?.saleCents, 735476);
+assert.equal(interpretPaymentConfirmations([{ deal_id: '11111111-1111-4111-8111-111111111111' }]).status, 'invalid');
+
+const reportingMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261206140000_seminar_reporting.sql', import.meta.url), 'utf8');
+const cutoffAt = reportingMigration.indexOf('TODO: CONFIRM WITH MIKE');
+const functionAt = reportingMigration.indexOf('function public.commission_cutoff');
+assert.equal(cutoffAt >= 0 && functionAt > cutoffAt && functionAt - cutoffAt < 400, true);
+assert.equal(reportReleaseFriday('2026-12-06'), '2026-11-06');
+assert.equal(reportReleaseFriday('2026-11-06'), '2026-10-09');
+assert.equal(reportReleaseFriday('2026-12-05'), '2026-11-06');
+assert.equal(reportWeekReleased('2026-11-04', '2026-11-05', '2026-12-06'), true);
+assert.equal(reportWeekReleased('2026-11-18', '2026-11-19', '2026-12-06'), false);
+assert.equal(reportWeekReleased('2026-12-04', '2026-12-05', '2026-12-06'), false);
+assert.equal(reportingMigration.includes("time '17:00'"), true);
+assert.equal(reportingMigration.includes("at time zone 'America/Chicago'"), true);
+assert.equal(reportingMigration.includes('paid_in_full_at'), true);
+assert.equal(reportingMigration.includes('paid_in_full_by'), true);
+const profitQuery = fs.readFileSync(new URL('../../../../supabase/migrations/20261203070000_show_profit_loss.sql', import.meta.url), 'utf8');
+assert.equal(profitQuery.includes("deal.confirmed_status = 'paid_in_full'"), true);
+assert.equal(profitQuery.includes('paid_in_full_at'), false);
+assert.equal(reportingMigration.includes('Confirmation time does not move the amount'), true);
 
 console.log('show_report_checks_passed');

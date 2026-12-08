@@ -125,6 +125,67 @@ export function expenseWeekStanding(
   };
 }
 
+/** A week is filed when any form for it has left draft. One draft does not replace that. */
+export function filingStatusByWeek(
+  submissions: readonly { weekEnd: string; status: ExpenseCompletion }[],
+): Record<string, ExpenseCompletion> {
+  const grouped = new Map<string, ExpenseCompletion[]>();
+  for (const item of submissions) {
+    const list = grouped.get(item.weekEnd) ?? [];
+    list.push(item.status);
+    grouped.set(item.weekEnd, list);
+  }
+  const statuses: Record<string, ExpenseCompletion> = {};
+  for (const [weekEnd, list] of grouped) {
+    statuses[weekEnd] = list.some((status) => status !== 'draft') ? 'submitted' : 'draft';
+  }
+  return statuses;
+}
+
+/**
+ * Filed weeks that can take a separate reimbursement. A week with an open draft
+ * is already being continued. This does not reopen a future week.
+ */
+export function weeksOpenForAnotherForm(
+  submissions: readonly { weekStart: string; weekEnd: string; status: ExpenseCompletion }[],
+  civilToday: string,
+): ReportingWeek[] {
+  const filing = filingStatusByWeek(submissions);
+  return owedExpenseFridays(civilToday)
+    .map((weekEnd) => reportingWeekContaining(weekEnd))
+    .filter((week) => filing[week.weekEnd] === 'submitted')
+    .filter((week) => !submissions.some((item) => item.weekStart === week.weekStart && item.status === 'draft'));
+}
+
+/** Week shown in the editor. An explicit additional week wins, then the oldest required week, then a saved additional draft. */
+export function expenseEditorWeek(
+  submissions: readonly { weekStart: string; weekEnd: string; status: ExpenseCompletion }[],
+  civilToday: string,
+  extraWeekStart: string | null,
+): ReportingWeek | null {
+  const filing = filingStatusByWeek(submissions);
+  if (extraWeekStart) {
+    const extra = reportingWeekContaining(extraWeekStart);
+    if (owedExpenseFridays(civilToday).includes(extra.weekEnd) && filing[extra.weekEnd] === 'submitted') return extra;
+  }
+  const required = oldestOpenExpenseWeek(filing, civilToday);
+  if (required) return required;
+  const draft = submissions.find((item) => item.status === 'draft' && filing[item.weekEnd] === 'submitted');
+  return draft ? { weekStart: draft.weekStart, weekEnd: draft.weekEnd } : null;
+}
+
+/** The earliest owed week that is missing or still a draft. A draft is not filed. */
+export function oldestOpenExpenseWeek(
+  statuses: Readonly<Record<string, ExpenseCompletion>>,
+  civilToday: string,
+): ReportingWeek | null {
+  for (const weekEnd of owedExpenseFridays(civilToday)) {
+    const status = statuses[weekEnd] ?? 'missing';
+    if (status === 'missing' || status === 'draft') return reportingWeekContaining(weekEnd);
+  }
+  return null;
+}
+
 export function expenseComplianceFor(
   statuses: Readonly<Record<string, ExpenseCompletion>>,
   civilToday: string,

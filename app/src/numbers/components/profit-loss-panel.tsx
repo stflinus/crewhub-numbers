@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Button, Card, Empty, Field, Loading, Muted, s, Screen } from '../../components/ui';
+import { formatRange } from '../../lib/dates';
 import { C } from '../../components/theme';
-import { loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
+import { loadPaidReimbursements, loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
+import { expenseLinesTotal, type PaidReimbursement } from '../lib/parse-expenses';
 import {
   SHOW_EXPENSE_CATEGORIES,
   combineShowProfitLoss,
@@ -33,6 +35,7 @@ export function ProfitLossPanel() {
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
   const [openShows, setOpenShows] = useState(false);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
+  const [paid, setPaid] = useState<PaidReimbursement[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,6 +44,14 @@ export function ProfitLossPanel() {
     const next = await loadShowProfitLoss();
     setShows(next);
     setSelectedId((current) => (current !== ALL_SHOWS && next.some((show) => show.showId === current) ? current : ALL_SHOWS));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadPaidReimbursements()
+      .then((next) => { if (!cancelled) setPaid(next); })
+      .catch((caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : 'Paid reimbursements could not be loaded.'); });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -114,7 +125,7 @@ export function ProfitLossPanel() {
     <Screen onRefresh={load}>
       <View>
         <Text style={s.h1}>P&L</Text>
-        <Muted>We Got Paid counts each Paid in Full booking once. Expenses stay on the show where they are entered.</Muted>
+        <Muted>We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered.</Muted>
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}
@@ -155,6 +166,16 @@ export function ProfitLossPanel() {
           {selected && <Button title="Save" disabled={busy} busy={busy} onPress={() => void save()} />}
         </Card>
       )}
+      <Card title="Paid reimbursements" sub="Each payment is listed once. Draft, submitted, and approved-but-unpaid reports are not included. These payments are not added to the show category totals or net profit above.">
+        {!paid ? <Loading /> : paid.length === 0 ? <Empty>No reimbursement has been paid.</Empty> : (
+          <>
+            {paid.map((payment) => (
+              <Text key={payment.submissionId} style={s.body}>{payment.employeeCode} · {formatRange(payment.weekStart, payment.weekEnd)} · {money(payment.amount)} on {payment.paidOn} · {payment.recordedByCode}</Text>
+            ))}
+            <AmountRow label="Paid reimbursements" value={money(expenseLinesTotal(paid.map((payment) => payment.amount)))} strong />
+          </>
+        )}
+      </Card>
     </Screen>
   );
 }

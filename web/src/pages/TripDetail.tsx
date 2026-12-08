@@ -8,7 +8,7 @@ import { reportError, toast } from '../lib/errors';
 import { downloadFile, uploadFile, viewFile } from '../lib/files';
 import { supabase } from '../lib/supabase';
 import { tripIssues, tripPlace, tripTiles } from '../lib/trips';
-import { Flight, TripDocument } from '../lib/types';
+import { FLIGHT_DIRECTION_LABEL, FLIGHT_STATUS_LABEL, Flight, TripDocument } from '../lib/types';
 import { TripFormModal } from './Travel';
 
 const DOC_TYPES: Record<TripDocument['doc_type'], string> = {
@@ -187,12 +187,12 @@ export default function TripDetail() {
                   {tripFlights.map((f) => (
                     <li key={f.id}>
                       <div>
-                        <strong>{personName(f.person_id)}</strong> · {f.direction}
+                        <strong>{personName(f.person_id)}</strong> · {FLIGHT_DIRECTION_LABEL[f.direction]}
                         <div className="small">{[f.airline, f.flight_number].filter(Boolean).join(' ')} {[f.depart_airport, f.arrive_airport].filter(Boolean).join(' → ')}</div>
                         <div className="small muted">{f.depart_at ? formatDateTime(f.depart_at) : 'Time not set'}{f.confirmation ? ` · Conf ${f.confirmation}` : ''}</div>
                       </div>
                       <div className="actions">
-                        <Badge tone={f.status === 'booked' ? 'green' : f.status === 'needed' ? 'red' : f.status === 'cancelled' ? 'grey' : 'amber'}>{f.status}</Badge>
+                        <Badge tone={f.status === 'booked' ? 'green' : f.status === 'needed' ? 'red' : f.status === 'cancelled' ? 'grey' : 'amber'}>{FLIGHT_STATUS_LABEL[f.status]}</Badge>
                         {canEdit && <button className="btn btn-ghost btn-sm" onClick={() => setFlightEdit(f)}>Edit</button>}
                       </div>
                     </li>
@@ -290,7 +290,7 @@ function FlightModal({ tripId, flight, travelerIds, onClose }: { tripId: string;
         <Field label="Status">
           <select value={f.status} onChange={(e) => set('status', e.target.value)}>
             <option value="needed">Needed</option><option value="booked">Booked</option>
-            <option value="changed">Changed</option><option value="cancelled">Cancelled</option>
+            <option value="changed">Changed</option><option value="cancelled">Canceled</option>
           </select>
         </Field>
       </form>

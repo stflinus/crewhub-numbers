@@ -38,6 +38,7 @@ export async function loadExpenseWorkspace(): Promise<ExpenseWorkspace> {
 export async function saveExpenseDraft(input: {
   weekStart: string;
   declaration: 'lines' | 'none';
+  contractorName: string;
   reportDate: string | null;
   location: string | null;
   signature: string | null;
@@ -50,6 +51,7 @@ export async function saveExpenseDraft(input: {
     location: input.location,
     signature: input.signature,
     signed_on: input.signedOn,
+    form_contractor_name: input.contractorName,
   });
   if (error) throw failure(error, 'The expense week could not be saved.');
   return interpretExpenseSubmission(data);
@@ -101,6 +103,12 @@ export async function removeExpenseLine(lineId: string): Promise<ExpenseSubmissi
   return interpretExpenseSubmission(data);
 }
 
+export async function removeExpenseReceipt(receiptId: string): Promise<ExpenseSubmission> {
+  const { data, error } = await supabase.rpc('remove_expense_receipt', { target_receipt: receiptId });
+  if (error) throw failure(error, 'The receipt could not be removed.');
+  return interpretExpenseSubmission(data);
+}
+
 export async function attachExpenseReceipt(lineId: string, storagePath: string, fileName: string): Promise<ExpenseSubmission> {
   const { data, error } = await supabase.rpc('attach_expense_receipt', {
     target_line: lineId,
@@ -108,6 +116,15 @@ export async function attachExpenseReceipt(lineId: string, storagePath: string, 
     file_name: fileName,
   });
   if (error) throw failure(error, 'The receipt could not be attached.');
+  return interpretExpenseSubmission(data);
+}
+
+export async function saveExpenseFormPdf(submissionId: string, storagePath: string): Promise<ExpenseSubmission> {
+  const { data, error } = await supabase.rpc('save_expense_form_pdf', {
+    target_submission: submissionId,
+    storage_path: storagePath,
+  });
+  if (error) throw failure(error, 'The completed form could not be saved.');
   return interpretExpenseSubmission(data);
 }
 
@@ -132,5 +149,24 @@ export async function loadExpenseCompliance(): Promise<ExpenseCompliance> {
 export async function finalApproveExpense(submissionId: string): Promise<ExpenseSubmission> {
   const { data, error } = await supabase.rpc('final_approve_expense', { target_submission: submissionId });
   if (error) throw failure(error, 'Final approval was denied.');
+  return interpretExpenseSubmission(data);
+}
+
+export async function returnExpenseForCorrection(submissionId: string, reason: string): Promise<ExpenseSubmission> {
+  const { data, error } = await supabase.rpc('return_expense_for_correction', {
+    target_submission: submissionId,
+    reason,
+  });
+  if (error) throw failure(error, 'The report could not be returned.');
+  return interpretExpenseSubmission(data);
+}
+
+export async function recordExpensePayment(submissionId: string, amount: string, paidOn: string): Promise<ExpenseSubmission> {
+  const { data, error } = await supabase.rpc('record_expense_payment', {
+    target_submission: submissionId,
+    amount,
+    paid_on: paidOn,
+  });
+  if (error) throw failure(error, 'The reimbursement payment could not be recorded.');
   return interpretExpenseSubmission(data);
 }

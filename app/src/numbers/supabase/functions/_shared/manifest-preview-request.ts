@@ -13,6 +13,7 @@ import {
   type TabCoverage,
   type VerifiedManifestShow,
 } from './manifest-source.ts';
+import { readShowHeaderRoles } from './show-header-roles.ts';
 import {
   inspectManifestSheet,
   parseManifestGrid,
@@ -36,6 +37,7 @@ export type PreviewLogStage =
   | 'too-many-names'
   | 'manifest-write-failed'
   | 'manifest-import-failed'
+  | 'sync-in-progress'
   | 'failed'
   | 'ready';
 
@@ -46,6 +48,9 @@ export type ManifestShowRead = {
   coverage: TabCoverage;
   outsideColumnRows: number[];
   teamLeadCell: string | null;
+  presenterName: string | null;
+  directorName: string | null;
+  headerNote: string | null;
   counts: ManifestGridPreview['counts'];
   entries: ManifestGridPreview['entries'];
   showStart: string;
@@ -145,7 +150,19 @@ type ManifestRead = {
   fetchImpl: typeof fetch;
   log: (stage: PreviewLogStage, summary?: string) => void;
   nowMs?: number;
+  scheduler?: boolean;
 };
+
+export function cronSecretMatches(provided: string | null, expected: string | null): boolean {
+  if (!provided || !expected || expected.length < 32 || provided.length !== expected.length) {
+    return false;
+  }
+  let mismatch = 0;
+  for (let index = 0; index < expected.length; index += 1) {
+    mismatch |= provided.charCodeAt(index) ^ expected.charCodeAt(index);
+  }
+  return mismatch === 0;
+}
 
 function failure(status: number, error: string): ManifestPreviewResult {
   return { status, body: { error } };
@@ -270,6 +287,7 @@ async function readOneShow(
       };
     }
     const preview = parseManifestGrid(rows);
+    const header = readShowHeaderRoles(rows);
     return {
       ok: true,
       show: {
@@ -279,6 +297,9 @@ async function readOneShow(
         coverage,
         outsideColumnRows: preview.outsideColumnRows,
         teamLeadCell: preview.teamLeadCell,
+        presenterName: header.presenterName,
+        directorName: header.directorName,
+        headerNote: header.headerNote === '' ? null : header.headerNote,
         counts: preview.counts,
         entries: preview.entries,
         showStart: show.showStart,
@@ -290,7 +311,7 @@ async function readOneShow(
   }
 }
 
-async function readVerifiedShows(
+export async function readVerifiedShows(
   accessToken: string,
   fetchImpl: typeof fetch,
 ): Promise<
@@ -542,24 +563,29 @@ async function openVerifiedManifest(
     input.log('method-not-allowed');
     return { ok: false, result: failure(405, 'method_not_allowed') };
   }
-  if (!input.authorization?.startsWith('Bearer ') || input.authorization.trim() === 'Bearer') {
-    input.log('unauthorized');
-    return { ok: false, result: failure(401, 'sign_in_required') };
-  }
-  if (!input.supabaseUrl || !input.supabaseAnonKey) {
+  if (!input.scheduler) {
+    if (!input.authorization?.startsWith('Bearer ') || input.authorization.trim() === 'Bearer') {
+      input.log('unauthorized');
+      return { ok: false, result: failure(401, 'sign_in_required') };
+    }
+    if (!input.supabaseUrl || !input.supabaseAnonKey) {
+      input.log('failed');
+      return { ok: false, result: failure(500, 'manifest_preview_failed') };
+    }
+
+    const roles = await callerRoles(
+      input.authorization,
+      input.supabaseUrl,
+      input.supabaseAnonKey,
+      input.fetchImpl,
+    );
+    if (!canPreviewManifest(roles)) {
+      input.log('forbidden');
+      return { ok: false, result: failure(403, 'admin_required') };
+    }
+  } else if (!input.supabaseUrl) {
     input.log('failed');
     return { ok: false, result: failure(500, 'manifest_preview_failed') };
-  }
-
-  const roles = await callerRoles(
-    input.authorization,
-    input.supabaseUrl,
-    input.supabaseAnonKey,
-    input.fetchImpl,
-  );
-  if (!canPreviewManifest(roles)) {
-    input.log('forbidden');
-    return { ok: false, result: failure(403, 'admin_required') };
   }
   if (!input.serviceAccountJson?.trim()) {
     input.log('missing-google-credentials');
@@ -826,7 +852,32 @@ function unresolvedVerifiedShows(opened: OpenedManifest): MissingManifestShow[] 
   return opened.missingShows.filter((item) => VERIFIED_MANIFEST_SHOWS.some((show) => show.sheetId === item.sheetId));
 }
 
-function reportSnapshotPayload(opened: OpenedManifest) {
+export function mergeLockedManifestShows<T extends { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }>(
+  shows: readonly T[],
+  lockedShows: readonly { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[],
+): T[] {
+  const lockedBySheet = new Map(lockedShows.map((show) => [show.sheetId, show]));
+  return shows.map((show) => {
+    const locked = lockedBySheet.get(show.sheetId);
+    if (!locked) {
+      return show;
+    }
+    const kept = new Set(
+      locked.records.map((record) => (record.bookingId ?? '').trim()).filter((bookingId) => bookingId !== ''),
+    );
+    const added = show.records.filter((record) => {
+      const bookingId = (record.bookingId ?? '').trim();
+      return bookingId !== '' && !kept.has(bookingId);
+    });
+    return {
+      ...show,
+      records: [...locked.records, ...added],
+      counts: added.length === 0 ? locked.counts : show.counts,
+    };
+  });
+}
+
+export function reportSnapshotPayload(opened: OpenedManifest) {
   return {
     spreadsheetId: MANIFEST_SPREADSHEET_ID,
     shows: opened.shows.map((show) => ({
@@ -837,6 +888,10 @@ function reportSnapshotPayload(opened: OpenedManifest) {
       showEnd: show.showEnd,
       range: show.range,
       teamLeadCell: show.teamLeadCell,
+      presenterName: show.presenterName,
+      directorName: show.directorName,
+      headerNote: show.headerNote,
+      headerInspected: true,
       coverage: show.coverage,
       outsideColumnRows: show.outsideColumnRows,
       counts: show.counts,
@@ -880,6 +935,38 @@ async function serviceRpc(
     },
     body: JSON.stringify(body),
   });
+}
+
+async function publishedLockedShows(
+  input: ManifestRead & { serviceRoleKey: string | null },
+): Promise<{ sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[] | null> {
+  if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
+    return null;
+  }
+  try {
+    const response = await serviceRpc(input, 'published_locked_manifest_shows', {});
+    if (!response.ok) {
+      return null;
+    }
+    const body = (await response.json()) as unknown;
+    if (!Array.isArray(body)) {
+      return null;
+    }
+    const shows: { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[] = [];
+    for (const item of body) {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as { sheetId?: unknown; counts?: unknown; records?: unknown };
+      if (typeof record.sheetId !== 'number' || !Array.isArray(record.records)) {
+        return null;
+      }
+      shows.push({ sheetId: record.sheetId, counts: record.counts, records: record.records });
+    }
+    return shows;
+  } catch {
+    return null;
+  }
 }
 
 async function recordSyncFailure(
@@ -1020,7 +1107,86 @@ export async function runManifestWrittenDealImport(
   }
 }
 
+async function beginManifestSyncJob(
+  input: ManifestRead & { serviceRoleKey: string | null },
+  source: 'manual' | 'schedule',
+): Promise<{ ok: true; jobId: string } | { ok: false; result: ManifestPreviewResult }> {
+  if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
+    input.log('failed');
+    return { ok: false, result: failure(500, 'manifest_preview_failed') };
+  }
+  const response = await serviceRpc(input, 'begin_manifest_sync', { p_source: source });
+  const text = await response.text();
+  if (!response.ok) {
+    if (text.includes('manifest_sync_in_progress')) {
+      input.log('sync-in-progress');
+      return { ok: false, result: failure(409, 'manifest_sync_in_progress') };
+    }
+    input.log('failed');
+    return { ok: false, result: failure(500, 'manifest_preview_failed') };
+  }
+  try {
+    const jobId = JSON.parse(text) as unknown;
+    if (typeof jobId === 'string' && jobId.length > 0) {
+      return { ok: true, jobId };
+    }
+  } catch {
+    input.log('failed');
+  }
+  input.log('failed');
+  return { ok: false, result: failure(500, 'manifest_preview_failed') };
+}
+
+async function finishManifestSyncJob(
+  input: ManifestRead & { serviceRoleKey: string | null },
+  jobId: string,
+  result: ManifestPreviewResult,
+): Promise<void> {
+  const succeeded = result.status === 200;
+  const message = !succeeded && result.body && 'error' in result.body ? result.body.error : null;
+  try {
+    const response = await serviceRpc(input, 'finish_manifest_sync', {
+      p_job: jobId,
+      p_status: succeeded ? 'succeeded' : 'failed',
+      p_message: message,
+    });
+    if (!response.ok) {
+      input.log('failed');
+    }
+  } catch {
+    input.log('failed');
+  }
+}
+
 export async function runManifestReportSync(
+  input: ManifestRead & { serviceRoleKey: string | null },
+  source: 'manual' | 'schedule' = 'manual',
+): Promise<ManifestPreviewResult> {
+  if (source === 'manual') {
+    if (!input.authorization?.startsWith('Bearer ') || input.authorization.trim() === 'Bearer') {
+      input.log('unauthorized');
+      return failure(401, 'sign_in_required');
+    }
+    if (!input.supabaseUrl || !input.supabaseAnonKey) {
+      input.log('failed');
+      return failure(500, 'manifest_preview_failed');
+    }
+    const roles = await callerRoles(input.authorization, input.supabaseUrl, input.supabaseAnonKey, input.fetchImpl);
+    if (!canPreviewManifest(roles)) {
+      input.log('forbidden');
+      return failure(403, 'admin_required');
+    }
+  }
+  const job = await beginManifestSyncJob(input, source);
+  if (!job.ok) {
+    return job.result;
+  }
+  const result = await performManifestReportSync({ ...input, scheduler: source === 'schedule' });
+  await finishManifestSyncJob(input, job.jobId, result);
+  return result;
+}
+
+async function performManifestReportSync(
   input: ManifestRead & { serviceRoleKey: string | null },
 ): Promise<ManifestPreviewResult> {
   try {
@@ -1054,7 +1220,16 @@ export async function runManifestReportSync(
       await recordSyncFailure(input, 'Written deals were not stored. The saved report was not replaced.');
       return stored.result;
     }
-    const published = await serviceRpc(input, 'publish_report_snapshot', { payload: reportSnapshotPayload(opened) });
+    const lockedShows = await publishedLockedShows(input);
+    if (!lockedShows) {
+      input.log('failed');
+      await recordSyncFailure(input, 'Locked weekly rows could not be read. The saved report was not replaced.');
+      return failure(502, 'report_snapshot_failed');
+    }
+    const payload = reportSnapshotPayload(opened);
+    const published = await serviceRpc(input, 'publish_report_snapshot', {
+      payload: { ...payload, shows: mergeLockedManifestShows(payload.shows, lockedShows) },
+    });
     const body = published.ok ? ((await published.json()) as unknown) : null;
     const row = body && typeof body === 'object' ? (body as { syncedAt?: unknown; showCount?: unknown; rowCount?: unknown; incomplete?: unknown }) : null;
     if (!published.ok || typeof row?.syncedAt !== 'string' || typeof row.showCount !== 'number' || typeof row.rowCount !== 'number' || typeof row.incomplete !== 'boolean') {

@@ -23,6 +23,6 @@ npm --prefix web run dev
 
 There is no root `package.json`. Plain `npm start` works inside `app/`; the website uses `npm run dev` inside `web/`.
 
-Obtain development connection values and passwords from Kai. They are not checked in. The existing backend already contains imported development deals and a report snapshot; starting either client does not import Google Sheets or run migrations.
+The [README](README.md#2-configure-the-shared-development-backend) contains the development URL and public key; its [test-account section](README.md#test-accounts-and-walkthrough) lists all eight logins and their shared development password. Copy the settings into your own local environment files. The existing backend already contains imported development deals and a report snapshot; starting either client does not import Google Sheets or run migrations.
 
 Use the active root `supabase/migrations/` chain for coordinated backend changes, not the historical Numbers migrations under `app/src/numbers/`. This is a development checkpoint; phone acceptance testing and production release work remain open.

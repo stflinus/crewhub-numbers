@@ -6,6 +6,8 @@ import { useEmployeeSession } from '../lib/employee-session';
 import { importManifestDeals } from '../lib/import-manifest-deals';
 import { clearedDealFilters, matchingDeals, type DealFilters } from '../lib/filter-deals';
 import { loadDeals } from '../lib/load-deals';
+import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { paymentConfirmationText, type PaymentConfirmation } from '../lib/payment-confirmations';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-deals';
 import { DealFiltersBar } from './deal-filters';
 import { DealNotes } from './deal-notes';
@@ -35,10 +37,12 @@ function optionalLine(label: string, value: string | null) {
 }
 
 function DealBlock({
+  confirmation,
   deal,
   onStatus,
 }: {
   deal: DealRow;
+  confirmation?: PaymentConfirmation;
   onStatus?: (dealId: string, status: DealStatus) => void;
 }) {
   const client = [deal.clientGivenName, deal.clientFamilyName].filter((part) => part !== '').join(' ');
@@ -58,6 +62,9 @@ function DealBlock({
       {line('Category', deal.showCode)}
       {line('Sale price', `$${deal.salePrice}`)}
       {line('Deal status', dealStatusLabel(deal.confirmedStatus))}
+      {paymentConfirmationText(deal.confirmedStatus, confirmation)
+        ? line('Payment confirmation', paymentConfirmationText(deal.confirmedStatus, confirmation) ?? '')
+        : null}
       {onStatus ? (
         <DealStatusControl
           dealId={deal.dealId}
@@ -83,6 +90,7 @@ export function DealList({ source }: { source: DealSource }) {
   const [reloadToken, setReloadToken] = useState(0);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState('');
+  const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
   const isAdmin = session.roles.includes('admin');
   const loadKey = `${session.accountId ?? ''}:${source}:${view}:${reloadToken}`;
   const state: DealState = loaded?.key === loadKey ? loaded.state : { status: 'loading' };
@@ -91,7 +99,7 @@ export function DealList({ source }: { source: DealSource }) {
     if (!session.accountId) return;
     let cancelled = false;
     const key = `${session.accountId}:${source}:${view}:${reloadToken}`;
-    void loadDeals(source, view).then((result) => {
+    void Promise.all([loadDeals(source, view), loadPaymentConfirmations()]).then(([result, payments]) => {
       if (cancelled) {
         return;
       }
@@ -104,6 +112,7 @@ export function DealList({ source }: { source: DealSource }) {
         return;
       }
       setLoaded({ key, state: { status: 'ready', rows: result.rows } });
+      setConfirmations(payments.state === 'ready' ? payments.rows : []);
     });
     return () => {
       cancelled = true;
@@ -226,6 +235,7 @@ export function DealList({ source }: { source: DealSource }) {
         return (
           <View key={deal.dealId} style={shown ? undefined : styles.hidden}>
             <DealBlock
+              confirmation={confirmations.find((row) => row.dealId === deal.dealId)}
               deal={deal}
               onStatus={
                 source === 'all-deals'
@@ -243,6 +253,11 @@ export function DealList({ source }: { source: DealSource }) {
                             ),
                           },
                         };
+                      });
+                      void loadPaymentConfirmations().then((payments) => {
+                        if (payments.state === 'ready') {
+                          setConfirmations(payments.rows);
+                        }
                       });
                     }
                   : undefined

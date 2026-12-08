@@ -1,4 +1,4 @@
-import type { ShowTaggedRecord } from './show-report';
+import type { ShowHeaderAssignment, ShowTaggedRecord } from './show-report';
 import type { TabCoverage } from '../supabase/functions/_shared/manifest-source';
 import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet';
 
@@ -10,6 +10,10 @@ export type SavedReportShow = {
   coverage: TabCoverage | null;
   outsideColumnRows: number[];
   teamLeadCell: string | null;
+  presenterName: string | null;
+  directorName: string | null;
+  headerNote: string | null;
+  headerInspected: boolean;
   counts: {
     headerRows: number;
     blankRows: number;
@@ -46,6 +50,8 @@ export type SavedReportFailure = {
 export type SavedReportSnapshot = {
   syncedAt: string;
   incomplete: boolean;
+  access: 'current' | 'delayed';
+  releaseThrough: string | null;
   lastFailure: SavedReportFailure | null;
   snapshots: SavedReportMeta[];
   shows: SavedReportShow[];
@@ -92,6 +98,37 @@ function positive(value: unknown): number | null {
 
 function text(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function optionalPerson(value: unknown): string | null | undefined {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed.length > 80) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function optionalNote(value: unknown): string | null | undefined {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  if (typeof value !== 'string' || value.length > 500) {
+    return undefined;
+  }
+  return value;
+}
+
+function optionalFlag(value: unknown): boolean | undefined {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 function coverage(value: unknown): TabCoverage | null | undefined {
@@ -220,6 +257,13 @@ function show(value: unknown): SavedReportShow | null {
   ) {
     return null;
   }
+  const presenterName = optionalPerson(value.presenterName);
+  const directorName = optionalPerson(value.directorName);
+  const headerNote = optionalNote(value.headerNote);
+  const headerInspected = optionalFlag(value.headerInspected);
+  if (presenterName === undefined || directorName === undefined || headerNote === undefined || headerInspected === undefined) {
+    return null;
+  }
   const outsideColumnRows: number[] = [];
   for (const row of value.outsideColumnRows) {
     const parsed = positive(row);
@@ -246,6 +290,10 @@ function show(value: unknown): SavedReportShow | null {
     coverage: parsedCoverage,
     outsideColumnRows,
     teamLeadCell: value.teamLeadCell ?? null,
+    presenterName,
+    directorName,
+    headerNote,
+    headerInspected,
     counts: parsedCounts,
     entries,
     showStart,
@@ -314,6 +362,17 @@ export function readReportSnapshot(data: unknown): ReportSnapshotRead {
   if (typeof data.syncedAt !== 'string' || typeof data.incomplete !== 'boolean') {
     return { status: 'invalid' };
   }
+  const access = data.access === undefined ? 'current' : data.access === 'current' || data.access === 'delayed' ? data.access : null;
+  if (!access) {
+    return { status: 'invalid' };
+  }
+  const releaseThrough = data.releaseThrough == null ? null : text(data.releaseThrough);
+  if (data.releaseThrough != null && (releaseThrough === null || !datePattern.test(releaseThrough))) {
+    return { status: 'invalid' };
+  }
+  if (access === 'delayed' && releaseThrough === null) {
+    return { status: 'invalid' };
+  }
   const snapshots: SavedReportMeta[] = [];
   for (const item of data.snapshots) {
     const parsed = meta(item);
@@ -341,7 +400,7 @@ export function readReportSnapshot(data: unknown): ReportSnapshotRead {
     }
     missingShows.push(parsed);
   }
-  if (shows.length === 0) {
+  if (shows.length === 0 && access !== 'delayed') {
     return { status: 'invalid' };
   }
   return {
@@ -349,6 +408,8 @@ export function readReportSnapshot(data: unknown): ReportSnapshotRead {
     snapshot: {
       syncedAt: data.syncedAt,
       incomplete: data.incomplete,
+      access,
+      releaseThrough,
       lastFailure,
       snapshots,
       shows,
@@ -372,4 +433,15 @@ export function reportRecords(snapshot: SavedReportSnapshot): ShowTaggedRecord[]
 
 export function reportTeamLeads(snapshot: SavedReportSnapshot): Record<string, string | null> {
   return Object.fromEntries(snapshot.shows.map((item) => [reportShowKey(item.spreadsheetId, item.sheetId), item.teamLeadCell]));
+}
+
+export function reportHeaders(snapshot: SavedReportSnapshot): ShowHeaderAssignment[] {
+  return snapshot.shows.map((item) => ({
+    spreadsheetId: item.spreadsheetId,
+    sheetId: item.sheetId,
+    presenterName: item.presenterName,
+    directorName: item.directorName,
+    headerNote: item.headerNote,
+    headerInspected: item.headerInspected,
+  }));
 }

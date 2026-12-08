@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Card, Empty, Field, PageHeader, Spinner } from '../components/ui';
+import { useAuth } from '../lib/auth';
 import { createDealNote, loadAllDeals, loadDealNotes, updateDealStatus } from '../lib/load-deals';
+import { allows } from '../lib/permissions';
+import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { clearedDealFilters, dealFilterChoices, matchingDeals, type DealFilterChoice } from '../../../app/src/numbers/lib/filter-deals';
+import { paymentConfirmationText, type PaymentConfirmation } from '../../../app/src/numbers/lib/payment-confirmations';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../../../app/src/numbers/lib/parse-deals';
 import type { DealNote } from '../../../app/src/numbers/lib/parse-deal-notes';
 import { isRepName, repDisplayName, repNameKey } from '../../../app/src/numbers/lib/show-report';
@@ -62,6 +66,8 @@ function statusClass(status: DealStatus): string {
 }
 
 export default function Deals() {
+  const { me } = useAuth();
+  const dealView = allows(me?.roles ?? [], 'directory.legal_names') ? 'names' : 'ids';
   const [state, setState] = useState<DealState>({ status: 'loading' });
   const [query, setQuery] = useState('');
   const [show, setShow] = useState<DealFilterChoice>({ kind: 'all' });
@@ -69,10 +75,11 @@ export default function Deals() {
   const [repKey, setRepKey] = useState('all');
   const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
 
   useEffect(() => {
     let cancelled = false;
-    void loadAllDeals().then((result) => {
+    void Promise.all([loadAllDeals(dealView), loadPaymentConfirmations()]).then(([result, payments]) => {
       if (cancelled) return;
       if (result.state === 'error') {
         setState({
@@ -85,11 +92,12 @@ export default function Deals() {
         return;
       }
       setState({ status: 'ready', rows: result.rows });
+      setConfirmations(payments.state === 'ready' ? payments.rows : []);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [dealView]);
 
   const rows = state.status === 'ready' ? state.rows : [];
   const choices = useMemo(() => dealFilterChoices(rows), [rows]);
@@ -113,6 +121,11 @@ export default function Deals() {
         ? { status: 'ready', rows: current.rows.map((deal) => (deal.dealId === dealId ? { ...deal, confirmedStatus: status } : deal)) }
         : current,
     );
+    void loadPaymentConfirmations().then((payments) => {
+      if (payments.state === 'ready') {
+        setConfirmations(payments.rows);
+      }
+    });
   }
 
   if (state.status === 'loading') return <Spinner />;
@@ -237,7 +250,9 @@ export default function Deals() {
       {selected ? (
         <DealDetail
           deal={selected}
+          dealView={dealView}
           onClose={() => setSelectedId(null)}
+          confirmation={confirmations.find((row) => row.dealId === selected.dealId)}
           onStatus={(status) => replaceDeal(selected.dealId, status)}
         />
       ) : null}
@@ -247,10 +262,14 @@ export default function Deals() {
 
 function DealDetail({
   deal,
+  dealView,
+  confirmation,
   onClose,
   onStatus,
 }: {
   deal: DealRow;
+  dealView: 'ids' | 'names';
+  confirmation?: PaymentConfirmation;
   onClose: () => void;
   onStatus: (status: DealStatus) => void;
 }) {
@@ -267,7 +286,7 @@ function DealDetail({
     setNotes(null);
     setNoteError(null);
     setStatusMessage(null);
-    void loadDealNotes(deal.dealId).then((result) => {
+    void loadDealNotes(deal.dealId, dealView).then((result) => {
       if (cancelled) return;
       if (result.state === 'error') {
         setNoteError(result.kind === 'network' ? 'Could not load notes. Check your connection and try again.' : 'The notes could not be shown.');
@@ -278,7 +297,7 @@ function DealDetail({
     return () => {
       cancelled = true;
     };
-  }, [deal.dealId]);
+  }, [deal.dealId, dealView]);
 
   async function saveStatus(next: DealStatus) {
     if (next === deal.confirmedStatus || savingStatus) return;
@@ -357,6 +376,9 @@ function DealDetail({
         </select>
       </Field>
       {statusMessage ? <p className="small">{statusMessage}</p> : null}
+      {paymentConfirmationText(deal.confirmedStatus, confirmation) ? (
+        <p className="small">{paymentConfirmationText(deal.confirmedStatus, confirmation)}</p>
+      ) : null}
 
       <h3>Notes</h3>
       {noteError ? <p className="form-error" role="alert">{noteError}</p> : null}
