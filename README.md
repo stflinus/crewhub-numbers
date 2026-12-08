@@ -2,7 +2,7 @@
 
 Scheduling, travel, help desk, Numbers, expenses, and show profit/loss in one project. The native app is the priority; the admin website uses the same Supabase backend.
 
-**Handoff branch:** `kai/combined-demo`. Use **crewhub-dev** for this walkthrough. This branch is a development checkpoint, not a production release or a completed phone acceptance test.
+**Handoff branch:** `main`. Use **crewhub-dev** for this walkthrough. This branch is a development checkpoint, not a production release or a completed phone acceptance test.
 
 ## Quick start
 
@@ -13,11 +13,11 @@ There is **no root package.json**. Install and run the two packages separately. 
 For a new checkout:
 
 ```sh
-git clone --branch kai/combined-demo --single-branch https://github.com/Plabounty/crewhub-app.git
+git clone --branch main --single-branch https://github.com/Plabounty/crewhub-app.git
 cd crewhub-app
 ```
 
-For an existing checkout, commit or stash your own changes first, then fetch and switch to `kai/combined-demo`.
+For an existing checkout, commit or stash your own changes first, then fetch and switch to `main`.
 
 Use Git, Node.js, and npm. The development laptop uses **Node.js 26.13.1**. This branch uses Expo SDK 58; the older setup guides' Node 20 recommendation is not the tested handoff environment. Keep the committed lockfiles and use `npm ci`.
 
