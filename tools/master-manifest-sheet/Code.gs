@@ -500,6 +500,9 @@ function writeMaster_(master, rows) {
       master.getRange(2, MASTER_COLS.indexOf(c) + 1, rows.length, 1).setNumberFormat('m/d/yyyy');
     });
     master.getRange(2, MASTER_COLS.indexOf('Last Synced') + 1, rows.length, 1).setNumberFormat('m/d/yyyy h:mm am/pm');
+    ['Sheet Row', 'Sheet ID'].forEach(c => {
+      master.getRange(2, MASTER_COLS.indexOf(c) + 1, rows.length, 1).setNumberFormat('0');
+    });
   }
   master.setFrozenRows(1);
 }
