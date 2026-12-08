@@ -593,9 +593,10 @@ function menuTitles(roles: EmployeeRole[]): string[] {
 
 assert.deepEqual(menuTitles(['rep']), ['My deals', 'Reports', 'Pay', 'Expenses', 'Employees']);
 assert.deepEqual(menuTitles(['team_lead']), ['My deals', 'Team deals', 'Reports', 'Pay', 'Expenses', 'Employees']);
-assert.deepEqual(menuTitles(['support']), ['All deals', 'Reports', 'Pay', 'Expenses']);
+assert.deepEqual(menuTitles(['support']), ['All deals', 'Bookings', 'Reports', 'Pay', 'Expenses']);
 assert.deepEqual(menuTitles(['admin']), [
   'All deals',
+  'Bookings',
   'Reports',
   'P&L',
   'Pay',
@@ -605,6 +606,7 @@ assert.deepEqual(menuTitles(['admin']), [
 assert.deepEqual(menuTitles(['final_approver']), ['Pay', 'Expenses']);
 assert.deepEqual(menuTitles(['admin', 'final_approver']), [
   'All deals',
+  'Bookings',
   'Reports',
   'P&L',
   'Pay',

@@ -2,6 +2,7 @@ import {
   dispatchManifestRequest,
   manifestPreviewPreflightResponse,
   manifestPreviewResultResponse,
+  manifestSourceFromEnv,
   type PreviewLogStage,
 } from '../_shared/manifest-preview-request.ts';
 
@@ -34,6 +35,7 @@ Deno.serve(async (request) => {
       serviceAccountJson: Deno.env.get('GOOGLE_SERVICE_ACCOUNT_JSON') ?? null,
       fetchImpl: fetch,
       log: logPreview,
+      manifestSource: manifestSourceFromEnv(Deno.env.get('MANIFEST_SOURCE')),
     }),
   );
 });

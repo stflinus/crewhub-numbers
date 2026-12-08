@@ -14,6 +14,7 @@ import {
   type VerifiedManifestShow,
 } from './manifest-source.ts';
 import { readShowHeaderRoles } from './show-header-roles.ts';
+import { masterCoverage, readMasterManifestRows, showsFromMasterRows } from './master-manifest-source.ts';
 import {
   inspectManifestSheet,
   parseManifestGrid,
@@ -38,10 +39,13 @@ export type PreviewLogStage =
   | 'manifest-write-failed'
   | 'manifest-import-failed'
   | 'sync-in-progress'
+  | 'master-read-failed'
   | 'failed'
   | 'ready';
 
 export type ManifestShowRead = {
+  /** Set for shows read from the master manifest. A Google read is always the single cloned spreadsheet. */
+  spreadsheetId?: string;
   tab: string;
   sheetId: number;
   range: string;
@@ -58,6 +62,7 @@ export type ManifestShowRead = {
 };
 
 export type MissingManifestShow = {
+  spreadsheetId?: string;
   tab: string;
   sheetId: number;
   reason: string;
@@ -151,7 +156,18 @@ type ManifestRead = {
   log: (stage: PreviewLogStage, summary?: string) => void;
   nowMs?: number;
   scheduler?: boolean;
+  /**
+   * Where the report sync and deal import read bookings. 'master' reads the master_manifest
+   * table filled by the CrewHub Master Manifest sheet (every rep). 'google' reads the single
+   * cloned spreadsheet. Preview and pay inputs always read Google.
+   */
+  manifestSource?: 'google' | 'master';
 };
+
+/** The deployed functions read the master unless MANIFEST_SOURCE is set to google. */
+export function manifestSourceFromEnv(value: string | undefined): 'google' | 'master' {
+  return value?.trim().toLowerCase() === 'google' ? 'google' : 'master';
+}
 
 export function cronSecretMatches(provided: string | null, expected: string | null): boolean {
   if (!provided || !expected || expected.length < 32 || provided.length !== expected.length) {
@@ -609,6 +625,80 @@ async function openVerifiedManifest(
   return { ok: true, shows: grid.shows, missingShows: grid.missingShows };
 }
 
+/** Reads every rep's shows from master_manifest. Same caller checks as the Google read. */
+async function openMasterManifest(
+  input: ManifestRead & { serviceRoleKey: string | null },
+): Promise<
+  | { ok: true; shows: ManifestShowRead[]; missingShows: MissingManifestShow[] }
+  | { ok: false; result: ManifestPreviewResult; stage?: PreviewLogStage }
+> {
+  if (input.method !== 'POST') {
+    input.log('method-not-allowed');
+    return { ok: false, result: failure(405, 'method_not_allowed') };
+  }
+  if (!input.scheduler) {
+    if (!input.authorization?.startsWith('Bearer ') || input.authorization.trim() === 'Bearer') {
+      input.log('unauthorized');
+      return { ok: false, result: failure(401, 'sign_in_required') };
+    }
+    if (!input.supabaseUrl || !input.supabaseAnonKey) {
+      input.log('failed');
+      return { ok: false, result: failure(500, 'manifest_preview_failed') };
+    }
+    const roles = await callerRoles(input.authorization, input.supabaseUrl, input.supabaseAnonKey, input.fetchImpl);
+    if (!canPreviewManifest(roles)) {
+      input.log('forbidden');
+      return { ok: false, result: failure(403, 'admin_required') };
+    }
+  }
+  if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
+    input.log('failed');
+    return { ok: false, result: failure(500, 'manifest_preview_failed') };
+  }
+  const rows = await readMasterManifestRows(input.supabaseUrl, input.serviceRoleKey, input.fetchImpl);
+  if (!rows) {
+    input.log('master-read-failed');
+    return { ok: false, result: failure(502, 'master_manifest_read_failed'), stage: 'master-read-failed' };
+  }
+  const grouped = showsFromMasterRows(rows);
+  if (grouped.shows.length === 0) {
+    input.log('master-read-failed');
+    return { ok: false, result: failure(502, 'master_manifest_empty'), stage: 'master-read-failed' };
+  }
+  const shows: ManifestShowRead[] = grouped.shows.map((show) => {
+    const coverage = masterCoverage(show.maxRow);
+    const records = show.entries.filter((entry) => entry.kind === 'record').length;
+    return {
+      spreadsheetId: show.spreadsheetId,
+      tab: show.tab,
+      sheetId: show.sheetId,
+      range: coverage.requestedRange,
+      coverage,
+      outsideColumnRows: [],
+      teamLeadCell: null,
+      presenterName: null,
+      directorName: null,
+      headerNote: null,
+      counts: { headerRows: 0, blankRows: 0, sessionRows: show.sessions, headingRows: 0, records },
+      entries: show.entries,
+      showStart: show.showStart,
+      showEnd: show.showEnd,
+    };
+  });
+  const missingShows: MissingManifestShow[] = grouped.gaps.map((gap) => ({
+    spreadsheetId: gap.spreadsheetId,
+    tab: gap.tab,
+    sheetId: gap.sheetId,
+    reason: gap.reason,
+  }));
+  return { ok: true, shows, missingShows };
+}
+
+/** The report sync and deal import read the master unless the caller asked for Google. */
+function openSyncManifest(input: ManifestRead & { serviceRoleKey: string | null }) {
+  return input.manifestSource === 'master' ? openMasterManifest(input) : openVerifiedManifest(input);
+}
+
 export async function runManifestPreview(input: ManifestRead): Promise<ManifestPreviewResult> {
   try {
     const opened = await openVerifiedManifest(input);
@@ -852,13 +942,18 @@ function unresolvedVerifiedShows(opened: OpenedManifest): MissingManifestShow[] 
   return opened.missingShows.filter((item) => VERIFIED_MANIFEST_SHOWS.some((show) => show.sheetId === item.sheetId));
 }
 
-export function mergeLockedManifestShows<T extends { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }>(
-  shows: readonly T[],
-  lockedShows: readonly { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[],
-): T[] {
-  const lockedBySheet = new Map(lockedShows.map((show) => [show.sheetId, show]));
+type LockedShow = { spreadsheetId?: string; sheetId: number; counts: unknown; records: { bookingId?: string | null }[] };
+
+function lockedKey(spreadsheetId: string | undefined, sheetId: number): string {
+  return `${spreadsheetId ?? MANIFEST_SPREADSHEET_ID}:${sheetId}`;
+}
+
+export function mergeLockedManifestShows<
+  T extends { spreadsheetId?: string; sheetId: number; counts: unknown; records: { bookingId?: string | null }[] },
+>(shows: readonly T[], lockedShows: readonly LockedShow[]): T[] {
+  const lockedBySheet = new Map(lockedShows.map((show) => [lockedKey(show.spreadsheetId, show.sheetId), show]));
   return shows.map((show) => {
-    const locked = lockedBySheet.get(show.sheetId);
+    const locked = lockedBySheet.get(lockedKey(show.spreadsheetId, show.sheetId));
     if (!locked) {
       return show;
     }
@@ -877,11 +972,13 @@ export function mergeLockedManifestShows<T extends { sheetId: number; counts: un
   });
 }
 
-export function reportSnapshotPayload(opened: OpenedManifest) {
+export function reportSnapshotPayload(opened: OpenedManifest, spreadsheetId: string = MANIFEST_SPREADSHEET_ID) {
+  // Master reads hold several header-less spreadsheets; a Google read inspected the header above the rows.
+  const headerInspected = opened.shows.every((show) => show.spreadsheetId === undefined);
   return {
-    spreadsheetId: MANIFEST_SPREADSHEET_ID,
+    spreadsheetId,
     shows: opened.shows.map((show) => ({
-      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      spreadsheetId,
       sheetId: show.sheetId,
       tab: show.tab,
       showStart: show.showStart,
@@ -891,7 +988,7 @@ export function reportSnapshotPayload(opened: OpenedManifest) {
       presenterName: show.presenterName,
       directorName: show.directorName,
       headerNote: show.headerNote,
-      headerInspected: true,
+      headerInspected,
       coverage: show.coverage,
       outsideColumnRows: show.outsideColumnRows,
       counts: show.counts,
@@ -913,7 +1010,7 @@ export function reportSnapshotPayload(opened: OpenedManifest) {
       ),
     })),
     missingShows: opened.missingShows.map((item) => ({
-      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      spreadsheetId,
       tab: item.tab,
       sheetId: item.sheetId,
       reason: item.reason,
@@ -939,7 +1036,7 @@ async function serviceRpc(
 
 async function publishedLockedShows(
   input: ManifestRead & { serviceRoleKey: string | null },
-): Promise<{ sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[] | null> {
+): Promise<LockedShow[] | null> {
   if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
     return null;
   }
@@ -952,16 +1049,21 @@ async function publishedLockedShows(
     if (!Array.isArray(body)) {
       return null;
     }
-    const shows: { sheetId: number; counts: unknown; records: { bookingId?: string | null }[] }[] = [];
+    const shows: LockedShow[] = [];
     for (const item of body) {
       if (!item || typeof item !== 'object') {
         return null;
       }
-      const record = item as { sheetId?: unknown; counts?: unknown; records?: unknown };
+      const record = item as { spreadsheetId?: unknown; sheetId?: unknown; counts?: unknown; records?: unknown };
       if (typeof record.sheetId !== 'number' || !Array.isArray(record.records)) {
         return null;
       }
-      shows.push({ sheetId: record.sheetId, counts: record.counts, records: record.records });
+      shows.push({
+        ...(typeof record.spreadsheetId === 'string' ? { spreadsheetId: record.spreadsheetId } : {}),
+        sheetId: record.sheetId,
+        counts: record.counts,
+        records: record.records,
+      });
     }
     return shows;
   } catch {
@@ -972,18 +1074,25 @@ async function publishedLockedShows(
 async function recordSyncFailure(
   input: ManifestRead & { serviceRoleKey: string | null },
   message: string,
+  spreadsheetIds: readonly string[] = [MANIFEST_SPREADSHEET_ID],
 ): Promise<void> {
   if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
     return;
   }
-  try {
-    await serviceRpc(input, 'record_report_sync_failure', {
-      p_spreadsheet_id: MANIFEST_SPREADSHEET_ID,
-      p_message: message,
-    });
-  } catch {
-    input.log('failed');
+  for (const spreadsheetId of spreadsheetIds.length > 0 ? spreadsheetIds : [MANIFEST_SPREADSHEET_ID]) {
+    try {
+      await serviceRpc(input, 'record_report_sync_failure', {
+        p_spreadsheet_id: spreadsheetId,
+        p_message: message,
+      });
+    } catch {
+      input.log('failed');
+    }
   }
+}
+
+function spreadsheetsOf(opened: OpenedManifest): string[] {
+  return [...new Set(opened.shows.map((show) => show.spreadsheetId ?? MANIFEST_SPREADSHEET_ID))];
 }
 
 async function storeWrittenDeals(
@@ -999,11 +1108,21 @@ async function storeWrittenDeals(
     }
   | { ok: false; result: ManifestPreviewResult }
 > {
-  const sheets: { sheetId: number; tab: string; records: Record<string, unknown>[]; saleCents: number }[] = [];
+  const sheets: { spreadsheetId: string; sheetId: number; tab: string; records: Record<string, unknown>[]; saleCents: number }[] = [];
   const rowExceptions: ManifestRowException[] = [];
   const blankShowCodes: { tab: string; sheetId: number; count: number }[] = [];
-  for (const verified of VERIFIED_MANIFEST_SHOWS) {
-    const show = opened.shows.find((item) => item.tab === verified.title && item.sheetId === verified.sheetId);
+  // A master read sends every show it holds. A Google read sends exactly the verified catalog.
+  const targets =
+    input.manifestSource === 'master'
+      ? opened.shows.map((show) => ({ title: show.tab, sheetId: show.sheetId, spreadsheetId: show.spreadsheetId }))
+      : VERIFIED_MANIFEST_SHOWS.map((show) => ({ title: show.title, sheetId: show.sheetId, spreadsheetId: undefined }));
+  for (const verified of targets) {
+    const show = opened.shows.find(
+      (item) =>
+        item.tab === verified.title &&
+        item.sheetId === verified.sheetId &&
+        item.spreadsheetId === verified.spreadsheetId,
+    );
     if (!show) {
       input.log('sheet-mismatch');
       return {
@@ -1020,6 +1139,7 @@ async function storeWrittenDeals(
       blankShowCodes.push({ tab: show.tab, sheetId: show.sheetId, count: written.blankShowCodes });
     }
     sheets.push({
+      spreadsheetId: show.spreadsheetId ?? MANIFEST_SPREADSHEET_ID,
       sheetId: verified.sheetId,
       tab: verified.title,
       records: written.records,
@@ -1033,7 +1153,7 @@ async function storeWrittenDeals(
   const response = await serviceRpc(input, 'import_verified_manifest_deals', {
     payload: {
       shows: sheets.map((sheet) => ({
-        spreadsheetId: MANIFEST_SPREADSHEET_ID,
+        spreadsheetId: sheet.spreadsheetId,
         sheetId: sheet.sheetId,
         tabTitle: sheet.tab,
         records: sheet.records,
@@ -1051,14 +1171,15 @@ async function storeWrittenDeals(
   }
   let dealCount = 0;
   let saleCentsTotal = 0;
-  for (const sheet of sheets) {
-    const row = stored.find((item) => {
-      if (!item || typeof item !== 'object') {
-        return false;
-      }
-      const sheetId = (item as { sheet_id?: unknown }).sheet_id;
-      return sheetId === sheet.sheetId || sheetId === String(sheet.sheetId);
-    }) as { deal_count?: unknown; sale_cents?: unknown } | undefined;
+  // The database answers one row per show, in payload order. Two spreadsheets can share a sheet id,
+  // so each answer is matched to its position and its sheet id is checked.
+  for (const [index, sheet] of sheets.entries()) {
+    const candidate = stored[index] as unknown;
+    const candidateSheet =
+      candidate && typeof candidate === 'object' ? (candidate as { sheet_id?: unknown }).sheet_id : undefined;
+    const row = (
+      candidateSheet === sheet.sheetId || candidateSheet === String(sheet.sheetId) ? candidate : undefined
+    ) as { deal_count?: unknown; sale_cents?: unknown } | undefined;
     const count = typeof row?.deal_count === 'number' ? row.deal_count : Number(row?.deal_count);
     const cents = typeof row?.sale_cents === 'number' ? row.sale_cents : Number(row?.sale_cents);
     if (!row || count !== sheet.records.length || cents !== sheet.saleCents) {
@@ -1075,11 +1196,11 @@ export async function runManifestWrittenDealImport(
   input: ManifestRead & { serviceRoleKey: string | null },
 ): Promise<ManifestPreviewResult> {
   try {
-    const opened = await openVerifiedManifest(input);
+    const opened = await openSyncManifest(input);
     if (!opened.ok) {
       return opened.result;
     }
-    if (unresolvedVerifiedShows(opened).length > 0) {
+    if (input.manifestSource !== 'master' && unresolvedVerifiedShows(opened).length > 0) {
       input.log('sheet-mismatch');
       return {
         status: 422,
@@ -1189,8 +1310,9 @@ export async function runManifestReportSync(
 async function performManifestReportSync(
   input: ManifestRead & { serviceRoleKey: string | null },
 ): Promise<ManifestPreviewResult> {
+  let knownSpreadsheets: string[] = [MANIFEST_SPREADSHEET_ID];
   try {
-    const opened = await openVerifiedManifest(input);
+    const opened = await openSyncManifest(input);
     if (!opened.ok) {
       if (opened.result.status !== 401 && opened.result.status !== 403) {
         const detail =
@@ -1202,12 +1324,15 @@ async function performManifestReportSync(
                 ? 'The verified shows were not found.'
                 : opened.stage === 'google-token-failed'
                   ? 'The manifest credential could not be used.'
-                  : 'The manifest could not be read.';
+                  : opened.stage === 'master-read-failed'
+                    ? 'The master manifest could not be read.'
+                    : 'The manifest could not be read.';
         await recordSyncFailure(input, `${detail} The saved report was not replaced.`);
       }
       return opened.result;
     }
-    if (unresolvedVerifiedShows(opened).length > 0) {
+    knownSpreadsheets = spreadsheetsOf(opened);
+    if (input.manifestSource !== 'master' && unresolvedVerifiedShows(opened).length > 0) {
       input.log('sheet-mismatch');
       await recordSyncFailure(input, 'A verified show was missing. The saved report was not replaced.');
       return {
@@ -1217,42 +1342,66 @@ async function performManifestReportSync(
     }
     const stored = await storeWrittenDeals(opened, input);
     if (!stored.ok) {
-      await recordSyncFailure(input, 'Written deals were not stored. The saved report was not replaced.');
+      await recordSyncFailure(input, 'Written deals were not stored. The saved report was not replaced.', knownSpreadsheets);
       return stored.result;
     }
     const lockedShows = await publishedLockedShows(input);
     if (!lockedShows) {
       input.log('failed');
-      await recordSyncFailure(input, 'Locked weekly rows could not be read. The saved report was not replaced.');
+      await recordSyncFailure(input, 'Locked weekly rows could not be read. The saved report was not replaced.', knownSpreadsheets);
       return failure(502, 'report_snapshot_failed');
     }
-    const payload = reportSnapshotPayload(opened);
-    const published = await serviceRpc(input, 'publish_report_snapshot', {
-      payload: { ...payload, shows: mergeLockedManifestShows(payload.shows, lockedShows) },
-    });
-    const body = published.ok ? ((await published.json()) as unknown) : null;
-    const row = body && typeof body === 'object' ? (body as { syncedAt?: unknown; showCount?: unknown; rowCount?: unknown; incomplete?: unknown }) : null;
-    if (!published.ok || typeof row?.syncedAt !== 'string' || typeof row.showCount !== 'number' || typeof row.rowCount !== 'number' || typeof row.incomplete !== 'boolean') {
-      input.log('failed');
-      await recordSyncFailure(input, 'The saved report could not be published. The previous report was kept.');
+
+    // One saved report per spreadsheet. Reports reads every published spreadsheet together.
+    let syncedAt = null as string | null;
+    let showCount = 0;
+    let rowCount = 0;
+    let incomplete = false;
+    let publishFailed = false;
+    for (const spreadsheetId of knownSpreadsheets) {
+      const part: OpenedManifest = {
+        shows: opened.shows.filter((show) => (show.spreadsheetId ?? MANIFEST_SPREADSHEET_ID) === spreadsheetId),
+        missingShows: opened.missingShows.filter(
+          (show) => (show.spreadsheetId ?? MANIFEST_SPREADSHEET_ID) === spreadsheetId,
+        ),
+      };
+      const payload = reportSnapshotPayload(part, spreadsheetId);
+      const lockedHere = lockedShows.filter((show) => (show.spreadsheetId ?? MANIFEST_SPREADSHEET_ID) === spreadsheetId);
+      const published = await serviceRpc(input, 'publish_report_snapshot', {
+        payload: { ...payload, shows: mergeLockedManifestShows(payload.shows, lockedHere) },
+      });
+      const body = published.ok ? ((await published.json()) as unknown) : null;
+      const row = body && typeof body === 'object' ? (body as { syncedAt?: unknown; showCount?: unknown; rowCount?: unknown; incomplete?: unknown }) : null;
+      if (!published.ok || typeof row?.syncedAt !== 'string' || typeof row.showCount !== 'number' || typeof row.rowCount !== 'number' || typeof row.incomplete !== 'boolean') {
+        input.log('failed');
+        publishFailed = true;
+        await recordSyncFailure(input, 'The saved report could not be published. The previous report was kept.', [spreadsheetId]);
+        continue;
+      }
+      syncedAt = syncedAt === null || row.syncedAt > syncedAt ? row.syncedAt : syncedAt;
+      showCount += row.showCount;
+      rowCount += row.rowCount;
+      incomplete = incomplete || row.incomplete;
+    }
+    if (publishFailed || syncedAt === null) {
       return failure(502, 'report_snapshot_failed');
     }
-    input.log('ready', `snapshot shows=${row.showCount} rows=${row.rowCount}`);
+    input.log('ready', `snapshot spreadsheets=${knownSpreadsheets.length} shows=${showCount} rows=${rowCount}`);
     return {
       status: 200,
       body: {
-        syncedAt: row.syncedAt,
-        spreadsheetId: MANIFEST_SPREADSHEET_ID,
-        showCount: row.showCount,
-        rowCount: row.rowCount,
+        syncedAt,
+        spreadsheetId: knownSpreadsheets.length === 1 ? (knownSpreadsheets[0] ?? MANIFEST_SPREADSHEET_ID) : 'master',
+        showCount,
+        rowCount,
         dealCount: stored.dealCount,
         saleCents: stored.saleCents,
-        incomplete: row.incomplete,
+        incomplete,
       },
     };
   } catch {
     input.log('failed');
-    await recordSyncFailure(input, 'The manifest sync failed. The saved report was not replaced.');
+    await recordSyncFailure(input, 'The manifest sync failed. The saved report was not replaced.', knownSpreadsheets);
     return failure(500, 'manifest_preview_failed');
   }
 }

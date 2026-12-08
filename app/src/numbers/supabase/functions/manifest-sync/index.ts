@@ -2,7 +2,14 @@
 // JWT verification stays off because the database scheduler has no user token.
 // CRON_SECRET is required. A missing or wrong x-cron-secret is refused.
 // The admin manual sync stays on manifest-preview and is not accepted here.
-import { cronSecretMatches, manifestPreviewResultResponse, runManifestReportSync, type PreviewLogStage } from '../_shared/manifest-preview-request.ts';
+// Bookings come from the master_manifest table unless MANIFEST_SOURCE=google.
+import {
+  cronSecretMatches,
+  manifestPreviewResultResponse,
+  manifestSourceFromEnv,
+  runManifestReportSync,
+  type PreviewLogStage,
+} from '../_shared/manifest-preview-request.ts';
 
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -44,6 +51,7 @@ Deno.serve(async (request) => {
         fetchImpl: fetch,
         log: logSync,
         scheduler: true,
+        manifestSource: manifestSourceFromEnv(Deno.env.get('MANIFEST_SOURCE')),
       },
       'schedule',
     ),

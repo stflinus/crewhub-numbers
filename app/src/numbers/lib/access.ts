@@ -8,6 +8,7 @@ export type AppScreen =
   | 'team-deals'
   | 'deal-notes'
   | 'all-deals'
+  | 'bookings'
   | 'reports'
   | 'profit-loss'
   | 'pay'
@@ -19,6 +20,7 @@ export type AppHref =
   | '/team-deals'
   | '/deal-notes'
   | '/all-deals'
+  | '/bookings'
   | '/reports'
   | '/profit-loss'
   | '/pay'
@@ -40,6 +42,7 @@ export const navigationScreens: readonly NavigationItem[] = [
   { screen: 'team-deals', title: 'Team deals', href: '/team-deals' },
   { screen: 'deal-notes', title: 'Deal notes', href: '/deal-notes' },
   { screen: 'all-deals', title: 'All deals', href: '/all-deals' },
+  { screen: 'bookings', title: 'Bookings', href: '/bookings' },
   { screen: 'reports', title: 'Reports', href: '/reports' },
   { screen: 'profit-loss', title: 'P&L', href: '/profit-loss' },
   { screen: 'pay', title: 'Pay', href: '/pay' },
@@ -102,6 +105,8 @@ export function canAccess(roles: readonly EmployeeRole[], screen: AppScreen): bo
       return false;
     case 'all-deals':
       return allows(roles, 'deals.all');
+    case 'bookings':
+      return allows(roles, 'deals.all');
     case 'reports':
       return allows(roles, 'reports.delayed') || allows(roles, 'reports.current');
     case 'profit-loss':
@@ -153,6 +158,7 @@ export function screenMessages(screen: AppScreen, roles: readonly EmployeeRole[]
       return [];
     case 'all-deals':
     case 'deal-notes':
+    case 'bookings':
       return [];
     case 'reports':
       if (allows(roles, 'reports.current')) {

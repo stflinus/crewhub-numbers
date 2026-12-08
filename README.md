@@ -147,7 +147,8 @@ Reference figures recorded during development: **287 written deals**, **$2,110,8
 
 ## Current behavior and limits
 
-- **Reports:** published snapshot, show/YTD/rep/team filters, cleaned rep-name choices, and source-data exceptions. Equal split credit explains why a rep's credited deal total can be lower than their booking count. The cloned manifest synchronizes Monday at 3:00 AM America/Chicago, including daylight saving time. Admins can still run that sync. A failed sync keeps the last published snapshot.
+- **Reports:** published snapshot, show/YTD/rep/team filters, cleaned rep-name choices, and source-data exceptions. Equal split credit explains why a rep's credited deal total can be lower than their booking count. The sync reads every rep's bookings from the master manifest (see below) Monday at 3:00 AM America/Chicago, including daylight saving time, and publishes one saved report per rep spreadsheet. Admins can still run that sync. A failed sync keeps the last published snapshot.
+- **Bookings:** admin and support see every rep's bookings from the master manifest on the website (**Bookings**) and in the app (Numbers → **Bookings**), filtered by date window, rep, event, status, and search. The list reads the database directly, so it is as current as the master manifest (about every 10 minutes).
 - **Deals:** imported records, office status, and attributed notes. Employee matching and confirmed road-team setup remain incomplete.
 - **P&L demo rule:** “We Got Paid” is the full sale price of each booking currently marked **Paid in Full**, counted once regardless of rep splits. Pending and Canceled do not contribute. It is a demo revenue rule, not a bank-reconciled receipt ledger.
 - **P&L costs:** commissions, hotels, flights, venues, marketing, dialer, and supplies are entered separately. Blank means missing; entered zero is confirmed zero. Total expenses and profit/loss stay incomplete until all categories are entered. Weekly expenses, travel, and calculated commissions are not automatically added again.
@@ -192,7 +193,17 @@ That integration command uses fixture exports, not hosted crewhub-dev data; it d
 | `app/src/numbers/supabase/functions/` | Numbers/manifest function source; deployment configuration is separate from starting npm |
 | `tests/` | Database and integration checks |
 
-**Do not apply `app/src/numbers/supabase/migrations/` to the combined database.** Those are historical source migrations. The active combined chain is the root `supabase/migrations/`, currently through `20261203090000_expense_due_dates.sql`.
+**Do not apply `app/src/numbers/supabase/migrations/` to the combined database.** Those are historical source migrations. The active combined chain is the root `supabase/migrations/`, currently through `20261208160000_master_manifest.sql`.
+
+### Master manifest
+
+The **CrewHub Master Manifest** Google Sheet combines every rep's manifest (Tabatha, Dan, Bo, Robert, Will, Mike W). Its Apps Script reads each rep's event tabs about every 10 minutes and sends each booking to the `master_manifest` table with the service role. Rows of a show that disappear from the sheet are removed; shows outside the sheet's date window stay as history.
+
+- `manifest-sync` and the admin sync/import on `manifest-preview` read `master_manifest` instead of one Google spreadsheet. Set the function secret `MANIFEST_SOURCE=google` to go back to the single cloned spreadsheet. Preview and pay inputs still read Google.
+- The verified show catalog is every dated show in `master_manifest` plus the original cloned-manifest shows the master does not hold.
+- Deploy order: apply `20261208160000_master_manifest.sql`, deploy `manifest-sync` and `manifest-preview`, then turn on the sheet's Supabase push (project URL in its Settings tab, service-role key through **Master Manifest → Set Supabase key**) and run **Backfill history to Supabase** until it reports finished.
+- The sheet script is kept in `tools/master-manifest-sheet/Code.gs` (paste it into the sheet's Extensions → Apps Script after changes).
+- Checks: `npm --prefix app run test:numbers:master`, and `tests/master-manifest-tests.sql` on a local database after the migrations.
 
 For a new backend, migrations alone do not populate the manifest, publish a snapshot, create test identities, or configure external credentials. Coordinate that setup separately. For the existing crewhub-dev demo, use its already configured backend; `npm start` only starts Metro.
 
