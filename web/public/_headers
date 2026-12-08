@@ -15,3 +15,17 @@
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+/reimbursement-viewer.js
+  Content-Type: text/javascript; charset=utf-8
+  Cache-Control: no-cache
+
+# The form page is framed by this site only. The rest of the app stays frame-ancestors 'none'.
+/reimbursement-viewer.html
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  Cache-Control: no-cache
+
+/pdfjs/*
+  Content-Type: text/javascript; charset=utf-8
+  Cache-Control: no-cache

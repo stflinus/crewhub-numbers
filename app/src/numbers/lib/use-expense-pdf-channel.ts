@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { reimbursementViewerHtml, type ViewerCommand } from './reimbursement-viewer';
+import { reimbursementViewerHtml, type ReimbursementViewerOptions, type ViewerCommand } from './reimbursement-viewer';
 
 export interface ExpensePdfHandle {
   readFields(): Promise<Record<string, string | boolean>>;
@@ -58,8 +58,9 @@ export function useExpensePdfChannel(
   onError?: (message: string) => void,
   onItems?: (items: string[], occupied?: boolean[]) => void,
   bounds?: { weekStart: string; weekEnd: string } | null,
+  viewer?: ReimbursementViewerOptions | null,
 ) {
-  const html = useMemo(() => reimbursementViewerHtml(), []);
+  const html = useMemo(() => viewer === null ? '' : reimbursementViewerHtml(viewer), [viewer]);
   const postRef = useRef<(message: ViewerCommand) => void>(() => {});
   const readyRef = useRef(false);
   const loadedRef = useRef(false);

@@ -84,7 +84,9 @@ Pick one:
 Create a company Cloudflare account → Workers & Pages → Create → Pages → *Upload assets* →
 upload the contents of `web/dist`. Then *Custom domains* → add `crew.yourcompany.com` and
 follow the DNS instructions (add the CNAME record in Namecheap). The security headers and page
-routing are already set by the `_headers` and `_redirects` files in `dist`.
+routing are already set by the `_headers` and `_redirects` files in `dist`. The build does not
+create `404.html`: Cloudflare Pages would serve that file with HTTP 404 for addresses such as
+`/expenses`, even though `_redirects` asks for a 200 rewrite to `index.html`.
 
 **Option B — Namecheap shared hosting.**
 In cPanel create a subdomain (e.g. `crew.yourcompany.com`), turn on SSL for it
@@ -96,7 +98,9 @@ security headers.
 The repo includes `.github/workflows/deploy-pages.yml`. In the repo on github.com add two secrets
 (Settings → Secrets and variables → Actions): `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, then
 Settings → Pages → Source: **GitHub Actions**. Every push to `main` publishes the app at
-`https://YOUR-USERNAME.github.io/REPO-NAME/`. For that address use Site URL
+`https://YOUR-USERNAME.github.io/REPO-NAME/`. GitHub Pages uses `404.html` for unknown addresses,
+so copy `dist/index.html` to `dist/404.html` only for that upload. Do not include that copy in a
+Cloudflare Pages upload. For that address use Site URL
 `https://YOUR-USERNAME.github.io/REPO-NAME/` and Redirect URL `https://YOUR-USERNAME.github.io/REPO-NAME/set-password`
 in step 3. (GitHub Pages ignores the `_headers` file, so use Option A or B for the real launch.)
 

@@ -3,6 +3,8 @@ import { useExpensePdfChannel, type ExpensePdfHandle } from '../../../app/src/nu
 
 export type { ExpensePdfHandle };
 
+const reimbursementViewerUrl = `${import.meta.env.BASE_URL}reimbursement-viewer.html`;
+
 export const ExpensePdfFrame = forwardRef<ExpensePdfHandle, {
   bytes: Uint8Array;
   weekStart?: string;
@@ -17,6 +19,7 @@ export const ExpensePdfFrame = forwardRef<ExpensePdfHandle, {
     onError,
     onItems,
     weekStart && weekEnd ? { weekStart, weekEnd } : null,
+    null,
   );
   const onMessage = channel.onMessage;
   useImperativeHandle(ref, () => ({ readFields: channel.readFields }), [channel.readFields]);
@@ -37,7 +40,7 @@ export const ExpensePdfFrame = forwardRef<ExpensePdfHandle, {
     <iframe
       ref={frameRef}
       title="Expense reimbursement form"
-      srcDoc={channel.html}
+      src={reimbursementViewerUrl}
       style={{ width: '100%', height: 820, border: '1px solid #d8dde3', borderRadius: 8, background: '#e6e8eb' }}
     />
   );

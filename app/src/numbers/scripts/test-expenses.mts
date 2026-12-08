@@ -28,7 +28,7 @@ import {
   reimbursementAcroFormSummary,
   reimbursementRowField,
 } from '../lib/reimbursement-pdf.ts';
-import { reimbursementViewerHtml } from '../lib/reimbursement-viewer.ts';
+import { reimbursementViewerHtml, reimbursementViewerScript } from '../lib/reimbursement-viewer.ts';
 import {
   EXPENSE_RULES,
   EXPENSE_UNRESOLVED_RULES,
@@ -574,6 +574,47 @@ assert.equal(expenseHome.includes('expenseReceiptRowVisible'), true);
 assert.equal(viewer.includes("select.value === 'Other'"), true);
 assert.equal(viewer.includes('Paid by'), false);
 assert.equal(viewer.includes('<img'), false);
+assert.equal(viewer.includes('<script type="module">'), true);
+const hostedViewer = reimbursementViewerHtml({
+  scriptUrl: '/reimbursement-viewer.js',
+  pdfJsUrl: '/pdfjs/pdf.min.mjs',
+  workerUrl: '/pdfjs/pdf.worker.min.mjs',
+});
+assert.equal(hostedViewer.includes('<script type="module" src="/reimbursement-viewer.js"></script>'), true);
+assert.equal(hostedViewer.includes('<script type="module">'), false);
+assert.equal(hostedViewer.includes('cdn.jsdelivr.net'), false);
+assert.equal(hostedViewer.includes('id="reimbursement-viewer-config"'), true);
+assert.equal(hostedViewer.includes('"/pdfjs/pdf.min.mjs"'), true);
+assert.equal(hostedViewer.includes('"/pdfjs/pdf.worker.min.mjs"'), true);
+const viewerScript = reimbursementViewerScript();
+assert.equal(viewerScript.includes('<script'), false);
+assert.equal(viewerScript.includes('function usd'), true);
+assert.equal(viewerScript.includes("element.type = 'date'"), true);
+assert.equal(viewerScript.includes('id="date-popup"'), false);
+assert.equal(viewerScript.includes("timeZone: 'America/Chicago'"), true);
+assert.equal(viewerScript.includes('iso >= weekStart && iso <= weekEnd'), true);
+assert.equal(viewerScript.includes("select.value === 'Other'"), true);
+assert.equal(viewerScript.includes('Follows the stored receipt'), true);
+assert.equal(viewerScript.includes('reimbursement-viewer-config'), true);
+assert.equal(viewerScript.includes('AnnotationLayer'), true);
+assert.equal(viewerScript.includes('renderForms: true'), true);
+const frame = fs.readFileSync(new URL('../../../../web/src/components/ExpensePdfFrame.tsx', import.meta.url), 'utf8');
+assert.equal(frame.includes('reimbursement-viewer.html'), true);
+assert.equal(frame.includes('srcDoc'), false);
+const webPackage = fs.readFileSync(new URL('../../../../web/package.json', import.meta.url), 'utf8');
+assert.equal(webPackage.includes('404.html'), false);
+const redirects = fs.readFileSync(new URL('../../../../web/public/_redirects', import.meta.url), 'utf8');
+assert.equal(redirects.includes('/*    /index.html   200'), true);
+const headers = fs.readFileSync(new URL('../../../../web/public/_headers', import.meta.url), 'utf8');
+assert.equal(headers.includes("script-src 'self'"), true);
+assert.equal(headers.includes("script-src 'self' 'unsafe-inline'"), false);
+assert.equal(headers.includes('unsafe-inline'), true);
+assert.equal(headers.includes("frame-ancestors 'none'"), true);
+assert.equal(headers.includes("frame-ancestors 'self'"), true);
+assert.equal(headers.includes('X-Frame-Options: DENY'), true);
+assert.equal(headers.includes('X-Frame-Options: SAMEORIGIN'), true);
+const nativeEditor = fs.readFileSync(new URL('../components/expense-pdf-editor.tsx', import.meta.url), 'utf8');
+assert.equal(nativeEditor.includes('source={{ html: channel.html'), true);
 const pdfMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261204120000_expense_form_pdf.sql', import.meta.url), 'utf8');
 assert.equal(pdfMigration.includes('form_pdf_path'), true);
 assert.equal(pdfMigration.includes('save_expense_form_pdf'), true);

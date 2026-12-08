@@ -19,21 +19,44 @@ export interface ViewerCommand {
   weekEnd?: string;
 }
 
+export interface ReimbursementViewerOptions {
+  /** Same-origin module. When set, the document has no inline script. */
+  scriptUrl?: string;
+  pdfJsUrl?: string;
+  workerUrl?: string;
+}
+
+function viewerAssetUrl(value: string): string {
+  if (!value.startsWith('/') && !value.startsWith('https://')) {
+    throw new Error('Reimbursement viewer asset URL must be a site path or https URL.');
+  }
+  if (/["'<>\s\\]/.test(value)) throw new Error('Reimbursement viewer asset URL is not usable in the form.');
+  return value;
+}
+
 /**
  * HTML document that edits the reimbursement PDF's own AcroForm widgets.
  * PDF.js draws each widget from the PDF; this is not a separate data-entry form.
+ * The website passes scriptUrl so the module is a same-origin file. The native
+ * editor omits it and keeps the module in the document, because that WebView is
+ * not covered by the website Content-Security-Policy.
  */
-export function reimbursementViewerHtml(): string {
+export function reimbursementViewerHtml(options: ReimbursementViewerOptions = {}): string {
+  const pdfJs = options.pdfJsUrl ? viewerAssetUrl(options.pdfJsUrl) : `${PDFJS_BASE}pdf.min.mjs`;
+  const worker = options.workerUrl ? viewerAssetUrl(options.workerUrl) : `${PDFJS_BASE}pdf.worker.min.mjs`;
   const config = JSON.stringify({
-    pdfJs: `${PDFJS_BASE}pdf.min.mjs`,
-    worker: `${PDFJS_BASE}pdf.worker.min.mjs`,
+    pdfJs,
+    worker,
     contractor: FIELD_CONTRACTOR,
     reportDate: FIELD_REPORT_DATE,
     location: FIELD_LOCATION,
     signature: FIELD_SIGNATURE,
     signedOn: FIELD_SIGNED_ON,
     total: FIELD_TOTAL,
-  });
+  }).replace(/</g, '\\u003c');
+  const script = options.scriptUrl
+    ? `<script type="module" src="${viewerAssetUrl(options.scriptUrl)}"></script>`
+    : `<script type="module">\n${reimbursementViewerScript()}\n</script>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -82,8 +105,16 @@ export function reimbursementViewerHtml(): string {
     <div id="date-weekdays"></div>
     <div id="date-grid"></div>
   </div>
-  <script type="module">
-    const config = ${config};
+  <script type="application/json" id="reimbursement-viewer-config">${config}</script>
+  ${script}
+</body>
+</html>`;
+}
+
+/** Viewer module. It reads #reimbursement-viewer-config and does not embed a script tag. */
+export function reimbursementViewerScript(): string {
+  return `
+    const config = JSON.parse(document.getElementById('reimbursement-viewer-config').textContent);
     const viewer = document.getElementById('viewer');
     const status = document.getElementById('status');
     let pdfjs = null;
@@ -506,7 +537,5 @@ export function reimbursementViewerHtml(): string {
     } catch (error) {
       fail('The PDF editor could not be loaded. Check the connection and try again.');
     }
-  </script>
-</body>
-</html>`;
+`;
 }
