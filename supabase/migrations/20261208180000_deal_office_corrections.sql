@@ -115,7 +115,7 @@ language sql
 stable
 set search_path to ''
 as $function$
-  select coalesce(pg_catalog.nullif(pg_catalog.current_setting('crewhub.applying_office_correction', true), ''), '') = '1';
+  select coalesce(nullif(pg_catalog.current_setting('crewhub.applying_office_correction', true), ''), '') = '1';
 $function$;
 
 create or replace function public.protect_office_corrected_tour()
