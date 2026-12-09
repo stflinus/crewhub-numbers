@@ -959,7 +959,13 @@ assert.equal(isRepName('says he was lied to'), false);
 assert.equal(repNameKey(' Keaton '), repNameKey('KEATON'));
 assert.equal(repDisplayName(['keaton', 'KEATON', 'Keaton']), 'Keaton');
 assert.equal(repDisplayName(['Taylor W']), 'Taylor W');
-assert.equal(readSalesmanTokens(' Keaton / keaton ').tokens.join('|'), 'Keaton|keaton');
+assert.equal(readSalesmanTokens(' Keaton / keaton ').problem, 'duplicate');
+assert.deepEqual(readSalesmanTokens('c/W/k').tokens, ['C', 'W', 'K']);
+assert.deepEqual(readSalesmanTokens('taylor / taylor w').tokens, ['Taylor', 'Taylor W']);
+assert.equal(readSalesmanTokens('taylor w').tokens.join('|'), 'Taylor W');
+assert.equal(isRepName('C'), false);
+assert.equal(isRepName('W'), false);
+assert.equal(isRepName('K'), false);
 assert.equal(readSalesmanTokens('Shane / Roger').problem, null);
 assert.equal(readSalesmanTokens('').problem, 'blank');
 
@@ -1036,6 +1042,82 @@ const shaneOnly = buildShowReport({
 assert.equal(shaneOnly.reconciliation.salesCents, 50000);
 assert.equal(shaneOnly.selected.sales.n / shaneOnly.selected.sales.d, 25000);
 assert.equal(shaneOnly.reps.find((rep) => rep.name === 'Shane')?.sales.n, 25000);
+const letterSplit = buildShowReport({
+  records: [
+    record({ sourceRow: 2, bookingId: 'L-1', showCode: 'YES', salesman: 'C/W/K', salePrice: '300' }),
+    record({ sourceRow: 3, bookingId: 'L-2', showCode: 'YES', salesman: 'taylor', salePrice: '600' }),
+    record({ sourceRow: 4, bookingId: 'L-3', showCode: 'YES', salesman: 'Taylor W', salePrice: '900' }),
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: nameCoverage,
+});
+assert.equal(letterSplit.reconciliation.salesCents, 180000);
+assert.equal(letterSplit.reconciliation.deals, 3);
+assert.equal(letterSplit.reconciliation.unallocatedSalesCents, 30000);
+assert.equal(letterSplit.reps.some((rep) => rep.name === 'C' || rep.name === 'W' || rep.name === 'K'), false);
+assert.equal(letterSplit.reps.find((rep) => rep.name === 'Taylor')?.sales.n, 60000);
+assert.equal(letterSplit.reps.find((rep) => rep.name === 'Taylor W')?.sales.n, 90000);
+assert.equal(letterSplit.exceptions.some((exception) => exception.reason.includes('unresolved split')), true);
+const fairfaxPreview = buildShowReport({
+  records: [
+    {
+      ...record({ sourceRow: 2, bookingId: 'F-1', showCode: 'YES', salesman: 'C/W/K', salePrice: '300' }),
+      location: 'Fairfax, Virginia',
+      showName: 'Fairfax, Virginia — November 2026',
+      showStart: '2026-11-11',
+      showEnd: '2026-11-12',
+      eventDate: '2026-11-11',
+    },
+    {
+      ...record({ sourceRow: 3, bookingId: 'F-2', showCode: 'YES', salesman: 'Taylor / Taylor W', salePrice: '900' }),
+      location: 'Fairfax, Virginia',
+      showName: 'Fairfax, Virginia — November 2026',
+      showStart: '2026-11-11',
+      showEnd: '2026-11-12',
+      eventDate: '2026-11-12',
+    },
+    {
+      ...record({ sourceRow: 4, bookingId: 'F-3', showCode: 'YES', salesman: 'C/W/K', salePrice: '300' }),
+      location: 'Fairfax, Virginia',
+      showName: 'Fairfax, Virginia — November 2026',
+      showStart: '2026-11-11',
+      showEnd: '2026-11-20',
+      eventDate: '2026-11-20',
+    },
+    {
+      ...record({ sourceRow: 5, bookingId: 'D-1', showCode: 'YES', salesman: 'C/W/K', salePrice: '300' }),
+      location: 'Dallas, Texas',
+      showName: 'Dallas, Texas — December 2026',
+      showStart: '2026-12-04',
+      showEnd: '2026-12-04',
+      eventDate: '2026-12-04',
+    },
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  teamLeadCell: null,
+  outsideColumnRows: [],
+  coverage: nameCoverage,
+});
+assert.equal(fairfaxPreview.reconciliation.salesCents, 180000);
+assert.equal(fairfaxPreview.reconciliation.deals, 4);
+assert.equal(fairfaxPreview.reconciliation.unallocatedSalesCents, 60000);
+assert.equal(
+  fairfaxPreview.reconciliation.allocatedSalesCents + fairfaxPreview.reconciliation.unallocatedSalesCents,
+  fairfaxPreview.reconciliation.salesCents,
+);
+assert.equal(fairfaxPreview.reps.find((rep) => rep.name === 'Collin')?.sales.n, 10000);
+assert.equal(fairfaxPreview.reps.find((rep) => rep.name === 'Will')?.sales.n, 10000);
+assert.equal(fairfaxPreview.reps.find((rep) => rep.name === 'Kyle')?.sales.n, 10000);
+assert.equal(fairfaxPreview.reps.find((rep) => rep.name === 'Taylor')?.sales.n, 45000);
+assert.equal(fairfaxPreview.reps.find((rep) => rep.name === 'Taylor W')?.sales.n, 45000);
+assert.equal(fairfaxPreview.reps.some((rep) => rep.name === 'C' || rep.name === 'W' || rep.name === 'K'), false);
+assert.equal(fairfaxPreview.exceptions.some((exception) => exception.reason.includes('provisional until Will') && exception.salesCents === 0), true);
 
 const snapshotCoverage = {
   gridRows: 20,
@@ -1685,6 +1767,78 @@ assert.equal(readReportSnapshot({
   ],
   missingShows: [],
 }).status, 'invalid');
+
+// Master Manifest may publish blank booking IDs; the client must still show the report.
+const blankBookingSnapshot = readReportSnapshot({
+  syncedAt: '2026-12-09T20:13:28.131495+00:00',
+  incomplete: false,
+  access: 'current',
+  releaseThrough: null,
+  lastFailure: null,
+  snapshots: [{
+    spreadsheetId: '1DR0FulcnjbR05-yxhLGG_JHV1Ry328J8Aqzlwnk-BVI',
+    syncedAt: '2026-12-09T20:13:28.131495+00:00',
+    incomplete: false,
+    showCount: 1,
+    rowCount: 2,
+  }],
+  shows: [
+    {
+      spreadsheetId: '1DR0FulcnjbR05-yxhLGG_JHV1Ry328J8Aqzlwnk-BVI',
+      sheetId: 3238709779,
+      tab: 'Fairfax, Virginia — November 2026',
+      showStart: '2026-11-18',
+      showEnd: '2026-11-19',
+      range: 'A1:R353',
+      teamLeadCell: null,
+      presenterName: null,
+      directorName: null,
+      headerNote: null,
+      headerInspected: false,
+      coverage: {
+        gridRows: 353,
+        gridColumns: 18,
+        requestedRows: 353,
+        requestedColumns: 18,
+        requestedRange: 'A1:R353',
+        complete: true,
+      },
+      outsideColumnRows: [],
+      counts: { headerRows: 0, blankRows: 0, sessionRows: 0, headingRows: 0, records: 2 },
+      records: [
+        {
+          sourceRow: 3032,
+          sectionLabel: 'Wednesday 7PM',
+          bookingId: '',
+          team: 'Call Center 6',
+          confCxl: 'CONF',
+          showCode: 'YES',
+          salesman: 'C/W/K',
+          salePrice: '4299',
+          popNqReason: null,
+        },
+        {
+          sourceRow: 3213,
+          sectionLabel: 'Thursday 7PM',
+          bookingId: '',
+          team: 'Call Center 11',
+          confCxl: 'CONF',
+          showCode: '',
+          salesman: '',
+          salePrice: '',
+          popNqReason: null,
+        },
+      ],
+    },
+  ],
+  missingShows: [],
+});
+assert.equal(blankBookingSnapshot.status, 'ready');
+if (blankBookingSnapshot.status === 'ready') {
+  assert.equal(blankBookingSnapshot.snapshot.shows[0]?.entries[0]?.bookingId, '');
+  assert.equal(blankBookingSnapshot.snapshot.shows[0]?.entries[1]?.bookingId, '');
+  assert.equal(blankBookingSnapshot.snapshot.shows[0]?.entries[0]?.tourReasonCaptured, false);
+}
 
 const reasonMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261208120000_report_tour_reasons.sql', import.meta.url), 'utf8');
 assert.equal(reasonMigration.includes('pop_nq_reason'), true);

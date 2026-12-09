@@ -197,7 +197,8 @@ function record(value: unknown): ManifestRecord | null {
   const showCode = text(value.showCode);
   const salesman = text(value.salesman);
   const salePrice = text(value.salePrice);
-  if (!bookingId || bookingId.trim() === '' || team === null || confCxl === null || showCode === null || salesman === null || salePrice === null) {
+  // Blank booking IDs stay in sales reporting until support or admin corrects them.
+  if (bookingId === null || team === null || confCxl === null || showCode === null || salesman === null || salePrice === null) {
     return null;
   }
   if (!(value.sectionLabel == null || typeof value.sectionLabel === 'string')) {
@@ -469,7 +470,10 @@ export function reportHeaders(snapshot: SavedReportSnapshot): ShowHeaderAssignme
 export type OfficeCorrectionOverlay = {
   spreadsheetId: string;
   sheetId: number;
+  /** Corrected booking / client ID. Blank is allowed. */
   bookingId: string;
+  /** Manifest booking ID used to find the snapshot row. */
+  matchBookingId: string;
   showCode: string;
   popNqReason: string;
   salePrice: string;
@@ -477,9 +481,9 @@ export type OfficeCorrectionOverlay = {
 };
 
 /**
- * Replaces showCode, salePrice, salesman, and popNqReason on records that match an active
- * office correction by spreadsheetId, sheetId, and bookingId. Other records are untouched.
- * The input snapshot is not modified.
+ * Replaces bookingId, showCode, salePrice, salesman, and popNqReason on records that match
+ * an active office correction by spreadsheetId, sheetId, and the original manifest booking ID.
+ * Other records are untouched. The input snapshot is not modified.
  */
 export function applyOfficeCorrectionsToSnapshot(
   snapshot: SavedReportSnapshot,
@@ -490,7 +494,7 @@ export function applyOfficeCorrectionsToSnapshot(
   }
   const byRecord = new Map<string, OfficeCorrectionOverlay>();
   for (const correction of corrections) {
-    byRecord.set(`${reportShowKey(correction.spreadsheetId, correction.sheetId)}\n${correction.bookingId}`, correction);
+    byRecord.set(`${reportShowKey(correction.spreadsheetId, correction.sheetId)}\n${correction.matchBookingId}`, correction);
   }
   return {
     ...snapshot,
@@ -503,6 +507,7 @@ export function applyOfficeCorrectionsToSnapshot(
         }
         return {
           ...entry,
+          bookingId: correction.bookingId,
           showCode: correction.showCode,
           salePrice: correction.salePrice,
           salesman: correction.salesmanText,
