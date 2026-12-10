@@ -3,8 +3,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import RepPerformanceTable from '../components/reports/RepPerformanceTable';
 import TourTypeChart from '../components/reports/TourTypeChart';
+import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Field, Spinner, Tabs } from '../components/ui';
 import { hasRole, useAuth } from '../lib/auth';
+import {
+  clearedDateRange,
+  dateRangeIsActive,
+  dateRangeLabel,
+  type DateRangeFilter,
+} from '../../../app/src/numbers/lib/date-range';
 import { logQuietError } from '../lib/errors';
 import { loadActiveDealOfficeCorrections } from '../lib/load-deal-corrections';
 import { loadAllDeals } from '../lib/load-deals';
@@ -55,6 +62,7 @@ import {
   readSalesmanTokens,
   reportAsOf,
   selectionTitle,
+  showInCustomDateRange,
   tourReasonEntries,
   UNAVAILABLE_VALUE,
   type CallCenterMetrics as CallCenterMetricCounts,
@@ -144,6 +152,7 @@ export default function Reports() {
   const [teamId, setTeamId] = useState<string | null>(null);
   const [callTeam, setCallTeam] = useState<string | null>(null);
   const [showKey, setShowKey] = useState('ytd');
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [presenter, setPresenter] = useState<string | null>(null);
   const [director, setDirector] = useState<string | null>(null);
   const [projects, setProjects] = useState<SalesProject[]>([]);
@@ -298,10 +307,11 @@ export default function Reports() {
     const projectKeys = project ? projectShowKeys(project) : null;
     const remainsAvailable = state.snapshot.shows.some(
       (show) => reportShowKey(show.spreadsheetId, show.sheetId) === showKey
-        && matchesReportFilters(show, projectKeys, location),
+        && matchesReportFilters(show, projectKeys, location)
+        && showInCustomDateRange(show.showStart, dateRange),
     );
     if (!remainsAvailable) setShowKey('ytd');
-  }, [state, showKey, projects, locations, projectId, locationId]);
+  }, [state, showKey, projects, locations, projectId, locationId, dateRange]);
 
   useEffect(() => {
     if (state.status !== 'ready' || reportMode !== 'road') {
@@ -324,6 +334,7 @@ export default function Reports() {
       showSelection,
       spreadsheetId: selectedShow?.spreadsheetId,
       asOf: reportAsOf(new Date()),
+      dateRange,
       missingShows: scopedMissingShows,
       outsideColumnRows: scopedShows.flatMap((show) => show.outsideColumnRows),
       coverage: null,
@@ -359,6 +370,7 @@ export default function Reports() {
     locations,
     projectId,
     locationId,
+    dateRange,
   ]);
 
   async function sync() {
@@ -407,7 +419,9 @@ export default function Reports() {
   const selectedLocation = locations.find((location) => location.id === locationId) ?? null;
   const selectedProjectKeys = selectedProject ? projectShowKeys(selectedProject) : null;
   const filteredShows = state.snapshot.shows.filter(
-    (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
+    (show) =>
+      matchesReportFilters(show, selectedProjectKeys, selectedLocation)
+      && showInCustomDateRange(show.showStart, dateRange),
   );
   const filteredMissingShows = state.snapshot.missingShows.filter(
     (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
@@ -432,6 +446,7 @@ export default function Reports() {
     showSelection,
     spreadsheetId: selected?.spreadsheetId,
     asOf,
+    dateRange,
     missingShows: filteredMissingShows,
     outsideColumnRows: filteredShows.flatMap((show) => show.outsideColumnRows),
     coverage: null,
@@ -447,6 +462,7 @@ export default function Reports() {
     showSelection,
     spreadsheetId: selected?.spreadsheetId,
     asOf,
+    dateRange,
     team: callTeam,
     presenter,
     director,
@@ -455,7 +471,9 @@ export default function Reports() {
   const selectedShow = selected
     ? filteredShows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
     : undefined;
-  const showLabel = showSelection === 'ytd' ? 'YTD — loaded shows' : (selectedShow?.tab ?? 'YTD — loaded shows');
+  const showLabel = showSelection === 'ytd'
+    ? (dateRangeIsActive(dateRange) ? dateRangeLabel(dateRange) : 'YTD — loaded shows')
+    : (selectedShow?.tab ?? 'YTD — loaded shows');
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
   const title = reportMode === 'road'
     ? selectionTitle(showLabel, mode === 'overview' ? null : rep, mode === 'overview' ? null : teamName)
@@ -524,38 +542,45 @@ export default function Reports() {
   const repChoices = rep !== null && !report.repNames.includes(rep) ? [rep, ...report.repNames] : report.repNames;
 
   const showFilter = (
-    <div className="date-filter-bar print-hide">
-      <span className="date-filter-label">Show</span>
-      <select
-        aria-label="Show"
-        className="date-filter-input"
-        value={selected ? reportShowKey(selected.spreadsheetId, selected.sheetId) : 'ytd'}
-        onChange={(event) => {
-          const next = event.target.value;
-          if (next === 'ytd') {
-            setShowKey('ytd');
-            return;
-          }
-          const parsed = parseReportShowKey(next);
-          setShowKey(
-            parsed && filteredShows.some((show) => show.spreadsheetId === parsed.spreadsheetId && show.sheetId === parsed.sheetId)
-              ? next
-              : 'ytd',
-          );
-        }}
-      >
-        <option value="ytd">YTD — loaded shows</option>
-        {filteredShows.map((show) => (
-          <option key={reportShowKey(show.spreadsheetId, show.sheetId)} value={reportShowKey(show.spreadsheetId, show.sheetId)}>
-            {show.tab}
-          </option>
-        ))}
-      </select>
-      {canSync ? (
-        <button className="btn btn-sm" type="button" disabled={syncing} onClick={() => void sync()}>
-          {syncing ? 'Syncing…' : 'Sync manifest'}
-        </button>
-      ) : null}
+    <div className="stack print-hide" style={{ gap: 8 }}>
+      <DateRangeFilterBar
+        value={dateRange}
+        onChange={setDateRange}
+        releaseThrough={state.snapshot.access === 'delayed' ? state.snapshot.releaseThrough : null}
+        trailing={canSync ? (
+          <button className="btn btn-sm" type="button" disabled={syncing} onClick={() => void sync()}>
+            {syncing ? 'Syncing…' : 'Sync manifest'}
+          </button>
+        ) : null}
+      />
+      <div className="date-filter-bar">
+        <span className="date-filter-label">Show</span>
+        <select
+          aria-label="Show"
+          className="date-filter-input"
+          value={selected ? reportShowKey(selected.spreadsheetId, selected.sheetId) : 'ytd'}
+          onChange={(event) => {
+            const next = event.target.value;
+            if (next === 'ytd') {
+              setShowKey('ytd');
+              return;
+            }
+            const parsed = parseReportShowKey(next);
+            setShowKey(
+              parsed && filteredShows.some((show) => show.spreadsheetId === parsed.spreadsheetId && show.sheetId === parsed.sheetId)
+                ? next
+                : 'ytd',
+            );
+          }}
+        >
+          <option value="ytd">{dateRangeIsActive(dateRange) ? 'All shows in range' : 'YTD — loaded shows'}</option>
+          {filteredShows.map((show) => (
+            <option key={reportShowKey(show.spreadsheetId, show.sheetId)} value={reportShowKey(show.spreadsheetId, show.sheetId)}>
+              {show.tab}
+            </option>
+          ))}
+        </select>
+      </div>
     </div>
   );
 

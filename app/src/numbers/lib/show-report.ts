@@ -1,6 +1,7 @@
 import type { TabCoverage } from '../supabase/functions/_shared/manifest-source.ts';
 import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet.ts';
 import { commissionPaymentTiming, commissionWeek } from './commission-cutoff.ts';
+import { dateRangeIsActive, dayInDateRange, type DateRangeFilter } from './date-range.ts';
 
 export type Rational = { n: number; d: number };
 
@@ -588,6 +589,12 @@ export function showInYearToDate(showStart: string, asOf: string): boolean {
   return showStart >= `${asOf.slice(0, 4)}-01-01` && showStart <= asOf;
 }
 
+/** Custom inclusive range on show start. Inactive range keeps every show. */
+export function showInCustomDateRange(showStart: string | null | undefined, range: DateRangeFilter | null | undefined): boolean {
+  if (!range || !dateRangeIsActive(range)) return true;
+  return dayInDateRange(showStart, range);
+}
+
 export const UNASSIGNED_CALL_CENTER_TEAM = 'Unassigned';
 
 export type CallCenterMetrics = {
@@ -670,6 +677,7 @@ export function buildCallCenterReport(input: {
   showSelection?: ShowSelection;
   spreadsheetId?: string;
   asOf?: string;
+  dateRange?: DateRangeFilter | null;
   team?: string | null;
   representative?: string | null;
   presenter?: string | null;
@@ -680,7 +688,16 @@ export function buildCallCenterReport(input: {
   const asOf = input.asOf ?? '2026-11-29';
   const headers = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
   const included = input.records.filter((record) =>
-    includeRecord(record, selection, asOf, input.spreadsheetId, headers, input.presenter ?? null, input.director ?? null),
+    includeRecord(
+      record,
+      selection,
+      asOf,
+      input.spreadsheetId,
+      headers,
+      input.presenter ?? null,
+      input.director ?? null,
+      input.dateRange,
+    ),
   );
   const names = new Set<string>();
   const representatives = new Set<string>();
@@ -840,8 +857,13 @@ function includeRecord(
   headers: ReadonlyMap<string, ShowHeaderAssignment>,
   presenter: string | null,
   director: string | null,
+  dateRange?: DateRangeFilter | null,
 ): boolean {
   if (!matchesRoleFilter(record, headerFor(record, headers), presenter, director)) {
+    return false;
+  }
+  const customRange = dateRange && dateRangeIsActive(dateRange);
+  if (customRange && !showInCustomDateRange(record.showStart, dateRange)) {
     return false;
   }
   if (selection === 'combined') {
@@ -850,6 +872,8 @@ function includeRecord(
   if (typeof selection === 'number') {
     return record.sheetId === selection && (!spreadsheetId || record.spreadsheetId === spreadsheetId);
   }
+  // YTD selection: custom range replaces calendar YTD when active.
+  if (customRange) return true;
   return typeof record.showStart === 'string' && showInYearToDate(record.showStart, asOf);
 }
 
@@ -900,6 +924,7 @@ export function buildShowReport(input: {
   showSelection?: ShowSelection;
   spreadsheetId?: string;
   asOf?: string;
+  dateRange?: DateRangeFilter | null;
   missingShows?: readonly MissingShow[];
   outsideColumnRows: readonly number[];
   coverage: TabCoverage | null;
@@ -960,7 +985,9 @@ export function buildShowReport(input: {
   const headerMap = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
   const presenter = input.presenter ?? null;
   const director = input.director ?? null;
-  const included = input.records.filter((record) => includeRecord(record, selection, asOf, input.spreadsheetId, headerMap, presenter, director));
+  const included = input.records.filter((record) =>
+    includeRecord(record, selection, asOf, input.spreadsheetId, headerMap, presenter, director, input.dateRange),
+  );
   const includedShows = [
     ...new Set(included.map((record) => record.showName).filter((name): name is string => typeof name === 'string' && name !== '')),
   ].sort((left, right) => left.localeCompare(right));

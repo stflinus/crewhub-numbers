@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Button, Card, Empty, Field, Loading, Muted, s, Screen } from '../../components/ui';
 import { formatRange } from '../../lib/dates';
 import { C } from '../../components/theme';
+import {
+  civilDateFromInstant,
+  clearedDateRange,
+  dateRangeIsActive,
+  dayInDateRange,
+  type DateRangeFilter,
+} from '../lib/date-range';
 import { loadSalesProjects } from '../lib/load-projects';
 import { loadPaidReimbursements, loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
 import { expenseLinesTotal, type PaidReimbursement } from '../lib/parse-expenses';
@@ -31,6 +38,7 @@ import {
   formatMarginBps,
   formatMoneyCents,
 } from '../lib/financial-report';
+import { DateRangeFilterControls } from './date-range-filter';
 
 const ALL_SHOWS = 'all';
 const ALL_PROJECTS = 'all';
@@ -52,6 +60,7 @@ export function ProfitLossPanel() {
   const [projects, setProjects] = useState<SalesProject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState(ALL_PROJECTS);
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [openProjects, setOpenProjects] = useState(false);
   const [openShows, setOpenShows] = useState(false);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
@@ -97,7 +106,20 @@ export function ProfitLossPanel() {
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null;
   const projectShowIds = selectedProject ? new Set(selectedProject.showIds) : null;
-  const availableShows = shows?.filter((show) => !projectShowIds || projectShowIds.has(show.showId)) ?? null;
+  const showStartById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const project of projects) {
+      for (const show of project.shows) {
+        map.set(show.id, civilDateFromInstant(show.startsAt));
+      }
+    }
+    return map;
+  }, [projects]);
+  const availableShows = shows?.filter((show) => {
+    if (projectShowIds && !projectShowIds.has(show.showId)) return false;
+    if (!dateRangeIsActive(dateRange)) return true;
+    return dayInDateRange(showStartById.get(show.showId) ?? null, dateRange);
+  }) ?? null;
   const selected = availableShows?.find((show) => show.showId === selectedId) ?? null;
   const combined = availableShows && availableShows.length > 0 ? combineShowProfitLoss(availableShows) : null;
   useEffect(() => {
@@ -156,7 +178,15 @@ export function ProfitLossPanel() {
   const missing = viewExpenses ? missingExpenseCategories(viewExpenses) : [];
   const showLabel = selected?.showName ?? (selectedProject ? `${selectedProject.name} — all shows` : 'All shows');
   const projectSummary = selectedProject && shows
-    ? buildProjectFinancialSummary(selectedProject, shows.filter((show) => selectedProject.showIds.includes(show.showId)), [])
+    ? buildProjectFinancialSummary(
+      selectedProject,
+      shows.filter((show) => {
+        if (!selectedProject.showIds.includes(show.showId)) return false;
+        if (!dateRangeIsActive(dateRange)) return true;
+        return dayInDateRange(showStartById.get(show.showId) ?? null, dateRange);
+      }),
+      [],
+    )
     : null;
   const seminarRows = availableShows
     ? buildCombinedSeminarFinancials(availableShows, selectedProject ? [selectedProject] : projects)
@@ -168,6 +198,7 @@ export function ProfitLossPanel() {
         <Text style={s.h1}>P&L</Text>
         <Muted>We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered. Shared project allocations are added once in project/seminar confirmed net and are not written into show categories.</Muted>
       </View>
+      <DateRangeFilterControls value={dateRange} onChange={setDateRange} />
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}
       {shows ? (

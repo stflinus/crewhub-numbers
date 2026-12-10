@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Empty, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { hasRole, useAuth } from '../lib/auth';
+import {
+  civilDateFromInstant,
+  clearedDateRange,
+  type DateRangeFilter,
+} from '../../../app/src/numbers/lib/date-range';
 import {
   finalApproveDealCorrection,
   firstApproveDealCorrection,
@@ -123,6 +129,7 @@ export default function Deals() {
   const [roadTeamId, setRoadTeamId] = useState<DealFilterChoice>({ kind: 'all' });
   const [repKey, setRepKey] = useState('all');
   const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
   const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
@@ -176,6 +183,15 @@ export default function Deals() {
     () => dealFilterChoices(projectScopedRows).shows,
     [projectScopedRows],
   );
+  const showDates = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const project of projects) {
+      for (const showRow of project.shows) {
+        map.set(showRow.id, civilDateFromInstant(showRow.startsAt));
+      }
+    }
+    return map;
+  }, [projects]);
 
   useEffect(() => {
     if (show.kind === 'value' && !showChoices.includes(show.value)) {
@@ -184,7 +200,11 @@ export default function Deals() {
   }, [showChoices, show]);
 
   const matched = useMemo(() => {
-    const narrowed = matchingDeals(projectScopedRows, { ...clearedDealFilters, show, roadTeamId });
+    const narrowed = matchingDeals(
+      projectScopedRows,
+      { ...clearedDealFilters, show, roadTeamId, dateRange },
+      showDates,
+    );
     const needle = query.trim().toLocaleLowerCase('en-US');
     return narrowed.filter((deal) => {
       if (officeStatus !== 'all' && deal.confirmedStatus !== officeStatus) return false;
@@ -193,14 +213,18 @@ export default function Deals() {
       }
       return needle === '' || searchText(deal).includes(needle);
     });
-  }, [projectScopedRows, show, roadTeamId, officeStatus, repKey, query]);
+  }, [projectScopedRows, show, roadTeamId, officeStatus, repKey, query, dateRange, showDates]);
   const financeByDealId = useMemo(
     () => new Map(financeRows.map((row) => [row.dealId, row])),
     [financeRows],
   );
+  const dateScopedProjectRows = useMemo(
+    () => matchingDeals(projectScopedRows, { ...clearedDealFilters, dateRange }, showDates),
+    [projectScopedRows, dateRange, showDates],
+  );
   const projectDealReport = useMemo(
-    () => (selectedProject ? buildProjectDealReport(projectScopedRows, financeByDealId) : null),
-    [selectedProject, projectScopedRows, financeByDealId],
+    () => (selectedProject ? buildProjectDealReport(dateScopedProjectRows, financeByDealId) : null),
+    [selectedProject, dateScopedProjectRows, financeByDealId],
   );
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
 
@@ -238,6 +262,7 @@ export default function Deals() {
     <>
       <PageHeader title="Deals" />
       {projectError ? <p className="form-error" role="alert">{projectError}</p> : null}
+      <DateRangeFilterBar value={dateRange} onChange={setDateRange} />
       <Card>
         <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
           <Field label="Search">

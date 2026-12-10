@@ -44,6 +44,7 @@ import {
   reduceRational,
   reportAsOf,
   selectionTitle,
+  showInCustomDateRange,
   tourReasonEntries,
   UNAVAILABLE_VALUE,
   type ConfirmedRoadTeam,
@@ -52,6 +53,13 @@ import {
   type ShowSelection,
   type TourReasonCategory,
 } from '../lib/show-report';
+import {
+  clearedDateRange,
+  dateRangeIsActive,
+  dateRangeLabel,
+  type DateRangeFilter,
+} from '../lib/date-range';
+import { DateRangeFilterControls } from './date-range-filter';
 function labeledNames(shows: readonly SavedReportShow[], field: 'presenterName' | 'directorName'): string[] {
   const names = new Set<string>();
   for (const show of shows) {
@@ -95,6 +103,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const [teamId, setTeamId] = useState<string | null>(null);
   const [callTeam, setCallTeam] = useState<string | null>(null);
   const [showKey, setShowKey] = useState('ytd');
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [presenter, setPresenter] = useState<string | null>(null);
   const [director, setDirector] = useState<string | null>(null);
   const [projects, setProjects] = useState<SalesProject[]>([]);
@@ -215,10 +224,11 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     const projectKeys = project ? projectShowKeys(project) : null;
     const remainsAvailable = state.snapshot.shows.some(
       (show) => reportShowKey(show.spreadsheetId, show.sheetId) === showKey
-        && matchesReportFilters(show, projectKeys, location),
+        && matchesReportFilters(show, projectKeys, location)
+        && showInCustomDateRange(show.showStart, dateRange),
     );
     if (!remainsAvailable) setShowKey('ytd');
-  }, [state, showKey, projects, locations, projectId, locationId]);
+  }, [state, showKey, projects, locations, projectId, locationId, dateRange]);
 
   useEffect(() => {
     if (state.status !== 'ready' || mode !== 'road') {
@@ -227,7 +237,11 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     const project = projects.find((item) => item.id === projectId) ?? null;
     const location = locations.find((item) => item.id === locationId) ?? null;
     const projectKeys = project ? projectShowKeys(project) : null;
-    const scopedShows = state.snapshot.shows.filter((show) => matchesReportFilters(show, projectKeys, location));
+    const scopedShows = state.snapshot.shows.filter(
+      (show) =>
+        matchesReportFilters(show, projectKeys, location)
+        && showInCustomDateRange(show.showStart, dateRange),
+    );
     const scopedMissingShows = state.snapshot.missingShows.filter((show) => matchesReportFilters(show, projectKeys, location));
     const scopedSnapshot = { ...state.snapshot, shows: scopedShows, missingShows: scopedMissingShows };
     const selectedShow = showKey === 'ytd' ? null : parseReportShowKey(showKey);
@@ -241,6 +255,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
       showSelection,
       spreadsheetId: selectedShow?.spreadsheetId,
       asOf: reportAsOf(new Date()),
+      dateRange,
       missingShows: scopedMissingShows,
       outsideColumnRows: scopedShows.flatMap((show) => show.outsideColumnRows),
       coverage: null,
@@ -279,6 +294,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     locations,
     projectId,
     locationId,
+    dateRange,
   ]);
 
   async function sync() {
@@ -327,7 +343,9 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const selectedLocation = locations.find((location) => location.id === locationId) ?? null;
   const selectedProjectKeys = selectedProject ? projectShowKeys(selectedProject) : null;
   const filteredShows = state.snapshot.shows.filter(
-    (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
+    (show) =>
+      matchesReportFilters(show, selectedProjectKeys, selectedLocation)
+      && showInCustomDateRange(show.showStart, dateRange),
   );
   const filteredMissingShows = state.snapshot.missingShows.filter(
     (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
@@ -352,6 +370,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     showSelection,
     spreadsheetId: selected?.spreadsheetId,
     asOf,
+    dateRange,
     missingShows: filteredMissingShows,
     outsideColumnRows: filteredShows.flatMap((show) => show.outsideColumnRows),
     coverage: null,
@@ -367,6 +386,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     showSelection,
     spreadsheetId: selected?.spreadsheetId,
     asOf,
+    dateRange,
     team: callTeam,
     presenter,
     director,
@@ -375,7 +395,9 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const selectedShow = selected
     ? filteredShows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
     : undefined;
-  const showLabel = showSelection === 'ytd' ? 'YTD — loaded shows' : (selectedShow?.tab ?? 'YTD — loaded shows');
+  const showLabel = showSelection === 'ytd'
+    ? (dateRangeIsActive(dateRange) ? dateRangeLabel(dateRange) : 'YTD — loaded shows')
+    : (selectedShow?.tab ?? 'YTD — loaded shows');
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
   const title =
     mode === 'road' ? selectionTitle(showLabel, rep, teamName) : selectionTitle(showLabel, callTeam, null);
@@ -413,6 +435,11 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         </Pressable>
       ) : null}
       {syncMessage ? <Text style={styles.note}>{syncMessage}</Text> : null}
+      <DateRangeFilterControls
+        value={dateRange}
+        onChange={setDateRange}
+        releaseThrough={state.snapshot.access === 'delayed' ? state.snapshot.releaseThrough : null}
+      />
       <ChoiceRow
         label="Project"
         value={projectId ?? 'all'}
@@ -438,7 +465,10 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         label="Show"
         value={selected ? reportShowKey(selected.spreadsheetId, selected.sheetId) : 'ytd'}
         choices={[
-          { id: 'ytd', label: 'YTD — loaded shows' },
+          {
+            id: 'ytd',
+            label: dateRangeIsActive(dateRange) ? 'All shows in range' : 'YTD — loaded shows',
+          },
           ...filteredShows.map((show) => ({
             id: reportShowKey(show.spreadsheetId, show.sheetId),
             label: show.tab,

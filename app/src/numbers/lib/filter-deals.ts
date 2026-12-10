@@ -1,3 +1,4 @@
+import { civilDateFromInstant, dateRangeIsActive, dayInDateRange, type DateRangeFilter } from './date-range';
 import type { DealRow, RoadTeamRef } from './parse-deals';
 import { isRepName, repDisplayName, repNameKey } from './show-report';
 
@@ -10,12 +11,14 @@ export type DealFilters = {
   show: DealFilterChoice;
   roadTeamId: DealFilterChoice;
   rep: DealFilterChoice;
+  dateRange?: DateRangeFilter;
 };
 
 export const clearedDealFilters: DealFilters = {
   show: { kind: 'all' },
   roadTeamId: { kind: 'all' },
   rep: { kind: 'all' },
+  dateRange: { start: null, end: null },
 };
 
 export type DealFilterChoices = {
@@ -30,8 +33,14 @@ function sortedUnique(values: readonly string[]): string[] {
 }
 
 export function filtersAreClear(filters: DealFilters): boolean {
-  return filters.show.kind === 'all' && filters.roadTeamId.kind === 'all' && filters.rep.kind === 'all';
+  return filters.show.kind === 'all'
+    && filters.roadTeamId.kind === 'all'
+    && filters.rep.kind === 'all'
+    && !dateRangeIsActive(filters.dateRange ?? { start: null, end: null });
 }
+
+/** Show civil start dates keyed by show id — used for deal date-range filtering. */
+export type DealShowDates = ReadonlyMap<string, string | null>;
 
 /** A written salesman name that can be filtered. Notes are left out and are not matched to an employee. */
 function cleanedSourceKey(name: string): string | null {
@@ -115,7 +124,13 @@ function repMatches(deal: DealRow, choice: DealFilterChoice): boolean {
 }
 
 /** Narrows All deals. Road teams match by team id. Every active choice must match. */
-export function matchingDeals(rows: readonly DealRow[], filters: DealFilters): DealRow[] {
+export function matchingDeals(
+  rows: readonly DealRow[],
+  filters: DealFilters,
+  showDates: DealShowDates = new Map(),
+): DealRow[] {
+  const range = filters.dateRange ?? { start: null, end: null };
+  const rangeActive = dateRangeIsActive(range);
   return rows.filter((deal) => {
     if (deal.roadTeamList === null) {
       return false;
@@ -126,6 +141,11 @@ export function matchingDeals(rows: readonly DealRow[], filters: DealFilters): D
       (roadChoice.kind === 'blank'
         ? deal.roadTeamList.length === 0
         : deal.roadTeamList.some((team) => team.teamId === roadChoice.value));
-    return choiceMatches(filters.show, deal.showName, false) && roadMatch && repMatches(deal, filters.rep);
+    if (!choiceMatches(filters.show, deal.showName, false) || !roadMatch || !repMatches(deal, filters.rep)) {
+      return false;
+    }
+    if (!rangeActive) return true;
+    const start = civilDateFromInstant(showDates.get(deal.showId) ?? null);
+    return dayInDateRange(start, range);
   });
 }

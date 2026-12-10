@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Empty, Field, PageHeader, Spinner } from '../components/ui';
 import { hasRole, useAuth } from '../lib/auth';
 import { logQuietError } from '../lib/errors';
+import { clearedDateRange, type DateRangeFilter } from '../../../app/src/numbers/lib/date-range';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import {
   issueCommissionInvoice,
@@ -57,6 +59,7 @@ export default function Invoices() {
   const [showName, setShowName] = useState('');
   const [projectId, setProjectId] = useState('');
   const [weekStart, setWeekStart] = useState('');
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [kind, setKind] = useState<KindFilter>('all');
   const [historyFilter, setHistoryFilter] = useState<InvoiceHistoryFilter>({ kind: 'all', query: '' });
   const [history, setHistory] = useState<IssuedInvoiceRecord[]>([]);
@@ -151,6 +154,7 @@ export default function Invoices() {
       showName: showName || null,
       projectId: projectId || null,
       weekStart: weekStart || null,
+      dateRange,
       claimedEarningKeys: claimedKeys,
       // Paid reimbursements are informational only — alreadyPaid excludes them from payable totals.
       reimbursements: paidReimbursements.map((row) => ({
@@ -164,11 +168,11 @@ export default function Invoices() {
       })),
     });
     return kind === 'all' ? built : built.filter((invoice) => invoice.kind === kind);
-  }, [potentials, finance, directors, projects, showName, projectId, weekStart, paidReimbursements, claimedKeys, kind]);
+  }, [potentials, finance, directors, projects, showName, projectId, weekStart, dateRange, paidReimbursements, claimedKeys, kind]);
 
   const filteredHistory = useMemo(
-    () => filterInvoiceHistory(history, historyFilter),
-    [history, historyFilter],
+    () => filterInvoiceHistory(history, { ...historyFilter, dateRange }),
+    [history, historyFilter, dateRange],
   );
 
   if (!admin) {
@@ -251,6 +255,7 @@ export default function Invoices() {
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {message ? <p className="small" role="status">{message}</p> : null}
 
+      <DateRangeFilterBar value={dateRange} onChange={setDateRange} />
       <Card title="Filters" className="print-hide">
         <div className="filter-grid">
           <Field label="Kind">

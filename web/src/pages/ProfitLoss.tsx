@@ -34,7 +34,15 @@ import {
   seminarFinancialCsv,
 } from '../../../app/src/numbers/lib/financial-export';
 import type { OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
+import {
+  civilDateFromInstant,
+  clearedDateRange,
+  dateRangeIsActive,
+  dayInDateRange,
+  type DateRangeFilter,
+} from '../../../app/src/numbers/lib/date-range';
 import type { DealStatus } from '../../../app/src/numbers/lib/parse-deals';
+import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Empty, PageHeader, Spinner } from '../components/ui';
 import { formatRange } from '../lib/dates';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
@@ -82,6 +90,7 @@ export default function ProfitLoss() {
   const [dealStatusById, setDealStatusById] = useState<ReadonlyMap<string, DealStatus>>(new Map());
   const [selectedProjectId, setSelectedProjectId] = useState(ALL_PROJECTS);
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -120,13 +129,30 @@ export default function ProfitLoss() {
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null;
   const projectShowIds = selectedProject ? new Set(selectedProject.showIds) : null;
-  const availableShows = shows?.filter((show) => !projectShowIds || projectShowIds.has(show.showId)) ?? null;
+  const showStartById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const project of projects) {
+      for (const show of project.shows) {
+        map.set(show.id, civilDateFromInstant(show.startsAt));
+      }
+    }
+    return map;
+  }, [projects]);
+  const availableShows = shows?.filter((show) => {
+    if (projectShowIds && !projectShowIds.has(show.showId)) return false;
+    if (!dateRangeIsActive(dateRange)) return true;
+    return dayInDateRange(showStartById.get(show.showId) ?? null, dateRange);
+  }) ?? null;
   const selected = availableShows?.find((show) => show.showId === selectedId) ?? null;
   const combined = availableShows && availableShows.length > 0 ? combineShowProfitLoss(availableShows) : null;
 
   const projectSummary = useMemo(() => {
     if (!selectedProject || !shows) return null;
-    const scoped = shows.filter((show) => selectedProject.showIds.includes(show.showId));
+    const scoped = shows.filter((show) => {
+      if (!selectedProject.showIds.includes(show.showId)) return false;
+      if (!dateRangeIsActive(dateRange)) return true;
+      return dayInDateRange(showStartById.get(show.showId) ?? null, dateRange);
+    });
     const rows = financeForShows(finance, scoped, [selectedProject]);
     const collectedByShow = collectedCentsByShowId(selectedProject.shows, rows);
     return buildProjectFinancialSummary(
@@ -135,7 +161,7 @@ export default function ProfitLoss() {
       financeRowsToInputs(rows, dealStatusById),
       collectedByShow,
     );
-  }, [selectedProject, shows, finance, dealStatusById]);
+  }, [selectedProject, shows, finance, dealStatusById, dateRange, showStartById]);
 
   const seminarRows = useMemo(() => {
     if (!availableShows) return [];
@@ -246,6 +272,7 @@ export default function ProfitLoss() {
           </div>
         ) : undefined}
       />
+      <DateRangeFilterBar value={dateRange} onChange={setDateRange} />
       {message && <p role="status">{message}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {!shows ? (error ? null : <Spinner />) : !availableShows || availableShows.length === 0 || !viewExpenses || weGotPaid === null ? <Empty>No shows are available.</Empty> : (

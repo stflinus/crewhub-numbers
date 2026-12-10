@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Empty, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { loadBookings } from '../lib/load-bookings';
+import {
+  clearedDateRange,
+  dateRangeIsActive,
+  type DateRangeFilter,
+} from '../../../app/src/numbers/lib/date-range';
 import {
   claimManifestBooking,
   convertTourToWrittenDeal,
@@ -65,6 +71,7 @@ export default function Bookings() {
   const roles = me?.roles ?? [];
   const canEdit = allows(roles, 'deals.change');
   const [filters, setFilters] = useState<BookingFilters>(clearedBookingFilters);
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [state, setState] = useState<BookingState>({ status: 'loading' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -73,9 +80,11 @@ export default function Bookings() {
   const [directory, setDirectory] = useState<DirectoryRow[]>([]);
   const today = centralToday();
 
-  const load = useCallback(async (window: BookingWindow) => {
+  const load = useCallback(async (window: BookingWindow, range: DateRangeFilter) => {
     setState({ status: 'loading' });
-    const since = windowStart(window, centralToday());
+    const since = dateRangeIsActive(range)
+      ? (range.start ?? null)
+      : windowStart(window, centralToday());
     const [sheet, managed] = await Promise.all([loadBookings(since), loadManagedBookings(since)]);
     if (sheet.state === 'error' && managed.state === 'error') {
       setState({
@@ -97,8 +106,8 @@ export default function Bookings() {
   }, []);
 
   useEffect(() => {
-    void load(filters.window);
-  }, [filters.window, load]);
+    void load(filters.window, dateRange);
+  }, [filters.window, dateRange, load]);
 
   useEffect(() => {
     if (!canEdit) return;
@@ -110,7 +119,10 @@ export default function Bookings() {
   const rows = useMemo(() => (state.status === 'ready' ? state.rows : []), [state]);
   const choices = useMemo(() => bookingChoices(rows), [rows]);
   const seminars = useMemo(() => seminarChoicesFromBookings(rows), [rows]);
-  const matched = useMemo(() => matchingBookings(rows, filters, today), [rows, filters, today]);
+  const matched = useMemo(
+    () => matchingBookings(rows, { ...filters, dateRange }, today),
+    [rows, filters, dateRange, today],
+  );
   const summary = useMemo(() => bookingSummary(matched), [matched]);
   const groups = useMemo(() => groupByEvent(matched), [matched]);
   const selected = rows.find((row) => row.rowId === selectedId) ?? null;
@@ -120,7 +132,7 @@ export default function Bookings() {
   }
 
   async function refresh() {
-    await load(filters.window);
+    await load(filters.window, dateRange);
   }
 
   return (
@@ -143,6 +155,13 @@ export default function Bookings() {
       />
       {message ? <p className="muted" role="status">{message}</p> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
+      <DateRangeFilterBar
+        value={dateRange}
+        onChange={(next) => {
+          setDateRange(next);
+          if (dateRangeIsActive(next)) update({ window: 'all', event: 'all' });
+        }}
+      />
       <Card>
         <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
           <Field label="Search">
@@ -154,10 +173,11 @@ export default function Bookings() {
               onChange={(event) => update({ query: event.target.value })}
             />
           </Field>
-          <Field label="Dates">
+          <Field label="Preset">
             <select
-              aria-label="Dates"
+              aria-label="Date preset"
               value={filters.window}
+              disabled={dateRangeIsActive(dateRange)}
               onChange={(event) => update({ window: event.target.value as BookingWindow, event: 'all' })}
             >
               {BOOKING_WINDOWS.map((item) => (

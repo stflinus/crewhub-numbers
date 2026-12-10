@@ -198,6 +198,8 @@ export type BookingFilters = {
   event: string;
   status: BookingStatus;
   query: string;
+  /** When set, overrides the window preset for event date matching. */
+  dateRange?: { start: string | null; end: string | null };
 };
 
 export const clearedBookingFilters: BookingFilters = {
@@ -206,6 +208,7 @@ export const clearedBookingFilters: BookingFilters = {
   event: 'all',
   status: 'all',
   query: '',
+  dateRange: { start: null, end: null },
 };
 
 export function eventKey(row: Pick<BookingRow, 'spreadsheetId' | 'eventName'>): string {
@@ -260,11 +263,22 @@ function searchText(row: BookingRow): string {
 
 /** Applies every filter. Rows come back in event order, newest event first, then session and sheet row. */
 export function matchingBookings(rows: readonly BookingRow[], filters: BookingFilters, today: string): BookingRow[] {
-  const start = windowStart(filters.window, today);
+  const custom = filters.dateRange;
+  const customActive = !!(custom && (custom.start || custom.end));
+  const start = customActive ? null : windowStart(filters.window, today);
   const needle = filters.query.trim().toLocaleLowerCase('en-US');
   return rows
     .filter((row) => {
-      if (start !== null && (row.eventEnd === null || row.eventEnd < start)) return false;
+      if (customActive) {
+        const rangeStart = custom!.start ?? '0001-01-01';
+        const rangeEnd = custom!.end ?? '9999-12-31';
+        const eventStart = row.eventStart ?? row.eventEnd;
+        const eventEnd = row.eventEnd ?? row.eventStart;
+        if (!eventStart || !eventEnd) return false;
+        if (eventStart > rangeEnd || eventEnd < rangeStart) return false;
+      } else if (start !== null && (row.eventEnd === null || row.eventEnd < start)) {
+        return false;
+      }
       if (filters.rep !== 'all' && row.rep !== filters.rep) return false;
       if (filters.event !== 'all' && eventKey(row) !== filters.event) return false;
       if (filters.status !== 'all' && bookingStatus(row) !== filters.status) return false;

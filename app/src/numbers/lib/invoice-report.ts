@@ -14,6 +14,7 @@
 /** Off until DB claim readiness is verified against first/final approval + expense payments. */
 export const INVOICE_PAYABLE_CLAIMS_ENABLED = false;
 
+import { dateRangeIsActive, dayInDateRange, periodOverlapsDateRange, type DateRangeFilter } from './date-range.ts';
 import { PROVISIONAL_SERENITY_DEED_CENTS } from './financial-report.ts';
 import type { OfficeFinanceRow } from './deal-office-finance.ts';
 import type { ManifestPotential } from './parse-manifest-potential.ts';
@@ -114,6 +115,7 @@ export type InvoiceHistoryFilter = {
   paymentGate?: InvoicePaymentGate | 'all';
   weekStart?: string | null;
   weekEnd?: string | null;
+  dateRange?: DateRangeFilter;
 };
 
 export type InvoiceReimbursementInput = {
@@ -158,6 +160,8 @@ export type BuildInvoicesInput = {
   showName?: string | null;
   projectId?: string | null;
   weekStart?: string | null;
+  /** Inclusive civil range on Potential weekStart/weekEnd. */
+  dateRange?: DateRangeFilter | null;
   generatedAt?: string;
   /** Earning keys already claimed in persistent history — excluded from new payable lines. */
   claimedEarningKeys?: ReadonlySet<string>;
@@ -256,6 +260,11 @@ function matchesWeek(quote: ManifestPotential, weekStart: string | null | undefi
   return quote.weekStart === weekStart;
 }
 
+function matchesDateRange(quote: ManifestPotential, range: DateRangeFilter | null | undefined): boolean {
+  if (!range || !dateRangeIsActive(range)) return true;
+  return periodOverlapsDateRange(quote.weekStart, quote.weekEnd ?? quote.weekStart, range);
+}
+
 function projectShowNames(project: SalesProject): Set<string> {
   return new Set(project.shows.map((show) => show.name));
 }
@@ -268,6 +277,7 @@ function scopedPotentials(input: BuildInvoicesInput): ManifestPotential[] {
   return input.potentials.filter((quote) => {
     if (!matchesShow(quote, input.showName)) return false;
     if (!matchesWeek(quote, input.weekStart)) return false;
+    if (!matchesDateRange(quote, input.dateRange)) return false;
     if (names && !names.has(quote.showName)) return false;
     return true;
   });
@@ -440,6 +450,8 @@ export function buildSalesRepInvoices(input: BuildInvoicesInput): CommissionInvo
     const reimbLines = (input.reimbursements ?? [])
       .filter((row) => row.payee.trim() === payee)
       .filter((row) => !input.weekStart || row.weekStart === input.weekStart)
+      .filter((row) => !input.dateRange || !dateRangeIsActive(input.dateRange)
+        || periodOverlapsDateRange(row.weekStart, row.weekEnd, input.dateRange))
       .map((row) => {
         const key = reimbursementEarningKey(row.submissionId);
         const alreadyPaid = row.alreadyPaid || claimed.has(key);
@@ -754,6 +766,12 @@ export function filterInvoiceHistory(
     if (payeeNeedle && !invoice.payee.toLowerCase().includes(payeeNeedle)) return false;
     if (filter.weekStart && invoice.weekStart !== filter.weekStart) return false;
     if (filter.weekEnd && invoice.weekEnd !== filter.weekEnd) return false;
+    if (filter.dateRange && dateRangeIsActive(filter.dateRange)) {
+      if (!periodOverlapsDateRange(invoice.weekStart, invoice.weekEnd ?? invoice.weekStart, filter.dateRange)
+        && !dayInDateRange(invoice.generatedAt.slice(0, 10), filter.dateRange)) {
+        return false;
+      }
+    }
     if (query) {
       const hay = `${invoice.title} ${invoice.payee} ${invoice.scopeLabel} ${invoice.invoiceKey}`.toLowerCase();
       if (!hay.includes(query)) return false;

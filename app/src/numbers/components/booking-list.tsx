@@ -44,6 +44,8 @@ import { setDealStatus } from '../lib/set-deal-status';
 import { dealStatusLabel, type DealStatus } from '../lib/parse-deals';
 import type { DirectoryRow } from '../lib/parse-employee-directory';
 import { Button, Muted } from '../../components/ui';
+import { DateRangeFilterControls } from './date-range-filter';
+import { clearedDateRange, dateRangeIsActive, type DateRangeFilter } from '../lib/date-range';
 
 type BookingState =
   | { status: 'loading' }
@@ -329,6 +331,7 @@ export function BookingList() {
   const session = useEmployeeSession();
   const canEdit = session.roles.includes('admin') || session.roles.includes('support');
   const [filters, setFilters] = useState<BookingFilters>(clearedBookingFilters);
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [state, setState] = useState<BookingState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -340,13 +343,16 @@ export function BookingList() {
 
   useEffect(() => {
     let cancelled = false;
-    void loadMerged(windowStart(filters.window, centralToday())).then((result) => {
+    const since = dateRangeIsActive(dateRange)
+      ? dateRange.start
+      : windowStart(filters.window, centralToday());
+    void loadMerged(since).then((result) => {
       if (!cancelled) setState(result);
     });
     return () => {
       cancelled = true;
     };
-  }, [filters.window]);
+  }, [filters.window, dateRange]);
 
   useEffect(() => {
     if (!canEdit) return;
@@ -362,7 +368,10 @@ export function BookingList() {
   const rows = useMemo(() => (state.status === 'ready' ? state.rows : []), [state]);
   const choices = useMemo(() => bookingChoices(rows), [rows]);
   const seminars = useMemo(() => seminarChoicesFromBookings(rows), [rows]);
-  const matched = useMemo(() => matchingBookings(rows, filters, today), [rows, filters, today]);
+  const matched = useMemo(
+    () => matchingBookings(rows, { ...filters, dateRange }, today),
+    [rows, filters, dateRange, today],
+  );
   const summary = useMemo(() => bookingSummary(matched), [matched]);
   const groups = useMemo(() => groupByEvent(matched), [matched]);
 
@@ -375,7 +384,10 @@ export function BookingList() {
 
   async function refresh() {
     setRefreshing(true);
-    setState(await loadMerged(windowStart(filters.window, centralToday())));
+    const since = dateRangeIsActive(dateRange)
+      ? dateRange.start
+      : windowStart(filters.window, centralToday());
+    setState(await loadMerged(since));
     setRefreshing(false);
   }
 
@@ -386,6 +398,13 @@ export function BookingList() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
     >
       <Muted>Bookings and tours share the deals model. New written deals start Canceled.</Muted>
+      <DateRangeFilterControls
+        value={dateRange}
+        onChange={(next) => {
+          setDateRange(next);
+          if (dateRangeIsActive(next)) update({ window: 'all', event: 'all' });
+        }}
+      />
       {canEdit ? (
         <Button
           title={creating ? 'Close new booking' : 'New booking'}

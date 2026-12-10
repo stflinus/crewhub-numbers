@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { dealAssigneeView, directoryView, type AppScreen } from '../lib/access';
 import { useEmployeeSession } from '../lib/employee-session';
 import { importManifestDeals } from '../lib/import-manifest-deals';
+import { civilDateFromInstant, clearedDateRange, type DateRangeFilter } from '../lib/date-range';
 import { clearedDealFilters, matchingDeals, type DealFilters } from '../lib/filter-deals';
 import { loadDeals } from '../lib/load-deals';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
@@ -12,6 +13,7 @@ import { paymentConfirmationText, type PaymentConfirmation } from '../lib/paymen
 import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-deals';
 import { buildProjectDealReport, formatMoneyCents } from '../lib/financial-report';
 import type { SalesProject } from '../lib/parse-projects';
+import { DateRangeFilterControls } from './date-range-filter';
 import { DealCorrectionEditor } from './deal-correction-editor';
 import { DealFiltersBar } from './deal-filters';
 import { DealNotes } from './deal-notes';
@@ -107,6 +109,7 @@ export function DealList({ source }: { source: DealSource }) {
   const view = dealAssigneeView(session.roles, source);
   const [loaded, setLoaded] = useState<{ key: string; state: DealState } | null>(null);
   const [filters, setFilters] = useState<DealFilters>(clearedDealFilters);
+  const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [query, setQuery] = useState('');
   const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
   const [projectId, setProjectId] = useState('all');
@@ -202,7 +205,20 @@ export function DealList({ source }: { source: DealSource }) {
       : readyRows),
     [source, projectShowIds, readyRows],
   );
-  const projectDealReport = selectedProject ? buildProjectDealReport(projectScopedRows) : null;
+  const showDates = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const project of projects) {
+      for (const showRow of project.shows) {
+        map.set(showRow.id, civilDateFromInstant(showRow.startsAt));
+      }
+    }
+    return map;
+  }, [projects]);
+  const dateScopedProjectRows = useMemo(
+    () => matchingDeals(projectScopedRows, { ...clearedDealFilters, dateRange }, showDates),
+    [projectScopedRows, dateRange, showDates],
+  );
+  const projectDealReport = selectedProject ? buildProjectDealReport(dateScopedProjectRows) : null;
 
   if (state.status === 'loading') {
     return (
@@ -223,7 +239,9 @@ export function DealList({ source }: { source: DealSource }) {
   }
   const needle = query.trim().toLocaleLowerCase('en-US');
   const matchedIds = new Set(
-    (source === 'all-deals' ? matchingDeals(projectScopedRows, filters) : state.rows)
+    (source === 'all-deals'
+      ? matchingDeals(projectScopedRows, { ...filters, dateRange }, showDates)
+      : state.rows)
       .filter((deal) => {
         if (source !== 'all-deals') return true;
         if (officeStatus !== 'all' && deal.confirmedStatus !== officeStatus) return false;
@@ -259,6 +277,7 @@ export function DealList({ source }: { source: DealSource }) {
       {importMessage !== '' ? <Text style={styles.detail}>{importMessage}</Text> : null}
       {source === 'all-deals' ? (
         <>
+          <DateRangeFilterControls value={dateRange} onChange={setDateRange} />
           <TextInput
             accessibilityLabel="Search deals"
             autoCapitalize="none"
