@@ -31,6 +31,13 @@ import {
   type ExpenseWorkspace,
 } from '../lib/load-expenses';
 import { allows } from '../lib/permissions';
+import { loadSalesProjects } from '../lib/load-projects';
+import type { SalesProject } from '../../../app/src/numbers/lib/parse-projects';
+import {
+  expenseAssociationLocation,
+  splitReimbursementAcrossShows,
+  formatParityMoney,
+} from '../../../app/src/numbers/lib/parity-reporting';
 
 function money(amount: string): string {
   return Number(amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
@@ -64,6 +71,10 @@ export default function Expenses() {
   const [typedModel, setTypedModel] = useState('');
   const [packet, setPacket] = useState<{ id: string; bytes: Uint8Array } | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [projects, setProjects] = useState<SalesProject[]>([]);
+  const [associateShowId, setAssociateShowId] = useState('');
+  const [associateProjectId, setAssociateProjectId] = useState('');
+  const [associateHint, setAssociateHint] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setWorkspace(await loadExpenseWorkspace());
@@ -74,6 +85,9 @@ export default function Expenses() {
     void load().catch((caught: unknown) => {
       setError(caught instanceof Error ? caught.message : 'Expenses could not be loaded.');
     });
+    void loadSalesProjects(true)
+      .then(setProjects)
+      .catch(() => setProjects([]));
   }, [load]);
 
   const today = chicagoCivilDate(new Date());
@@ -404,6 +418,91 @@ export default function Expenses() {
             </Card>
           )}
           {showForm && week && !record && <p className="muted">Filing {formatRange(week.weekStart, week.weekEnd)}. Save draft does not file this week.</p>}
+          {showForm && editable ? (
+            <Card title="Seminar / project association">
+              <p className="muted">
+                Location on the reimbursement form associates every line: an exact seminar/show name sets <code>show_id</code>;
+                any other text is stored as <code>project_name</code>. Choose one association below, then copy the Location value into the PDF Location field before saving.
+              </p>
+              <div className="form-grid">
+                <label className="inline-label">
+                  Seminar
+                  <select
+                    aria-label="Associate seminar"
+                    value={associateShowId}
+                    onChange={(event) => {
+                      setAssociateShowId(event.target.value);
+                      setAssociateProjectId('');
+                      const show = workspace?.shows.find((item) => item.showId === event.target.value);
+                      try {
+                        const location = expenseAssociationLocation({ showName: show?.showName ?? null, projectName: null });
+                        setAssociateHint(location || null);
+                      } catch (caught) {
+                        setAssociateHint(caught instanceof Error ? caught.message : 'Invalid association');
+                      }
+                    }}
+                  >
+                    <option value="">No seminar</option>
+                    {(workspace?.shows ?? []).map((show) => (
+                      <option key={show.showId} value={show.showId}>{show.showName}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="inline-label">
+                  Project
+                  <select
+                    aria-label="Associate project"
+                    value={associateProjectId}
+                    onChange={(event) => {
+                      setAssociateProjectId(event.target.value);
+                      setAssociateShowId('');
+                      const project = projects.find((item) => item.id === event.target.value);
+                      try {
+                        const location = expenseAssociationLocation({ showName: null, projectName: project?.name ?? null });
+                        setAssociateHint(location || null);
+                      } catch (caught) {
+                        setAssociateHint(caught instanceof Error ? caught.message : 'Invalid association');
+                      }
+                    }}
+                  >
+                    <option value="">No project</option>
+                    {projects.filter((project) => !project.archived).map((project) => (
+                      <option key={project.id} value={project.id}>{project.name}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {associateHint ? (
+                <p role="status">
+                  Location value: <strong>{associateHint}</strong>
+                  {associateProjectId ? (() => {
+                    const project = projects.find((item) => item.id === associateProjectId);
+                    if (!project || project.showIds.length === 0) return ' · Project has no linked seminars yet.';
+                    const sample = splitReimbursementAcrossShows(10000, project.showIds);
+                    return ` · Even-split preview for $100.00 would assign ${formatParityMoney(sample[0]?.amountCents ?? 0)} to the first seminar (${project.showIds.length} linked).`;
+                  })() : null}
+                </p>
+              ) : (
+                <p className="muted">Leave Location blank only for a no-expenses declaration.</p>
+              )}
+            </Card>
+          ) : null}
+          {active && (active.lines.some((line) => line.showId || line.projectName)) ? (
+            <Card title="Stored associations">
+              <ul className="plain">
+                {active.lines.filter((line) => line.payer === 'personal').map((line) => (
+                  <li key={line.lineId}>
+                    {line.item}: {line.showName
+                      ? `Seminar ${line.showName}`
+                      : line.projectName
+                        ? `Project/location ${line.projectName}`
+                        : 'Unassociated'}
+                    {' · '}{money(line.amount)}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
           {mine?.status === 'draft' && mine.returnReason && !history && <p>Returned for correction: {mine.returnReason}</p>}
           {!history && anotherWeeks.map((item) => (
             <button type="button" className="btn btn-ghost" key={item.weekStart} onClick={() => setExtraStart(item.weekStart)}>File another reimbursement for {formatRange(item.weekStart, item.weekEnd)}</button>

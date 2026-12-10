@@ -9,6 +9,10 @@ import {
   type SalesProject,
   type SalesSeminar,
 } from '../../../app/src/numbers/lib/parse-projects';
+import {
+  seminarIdsOverlappingDateRange,
+} from '../../../app/src/numbers/lib/parity-reporting';
+import type { DateRangeFilter } from '../../../app/src/numbers/lib/date-range';
 import { Badge, Card, ConfirmButton, Empty, Field, Modal, PageHeader, Spinner, Tabs } from '../components/ui';
 import { reportError, toast } from '../lib/errors';
 import {
@@ -495,8 +499,16 @@ function ProjectModal({ project, seminars, onClose, onSaved }: {
     archived: project?.archived ?? false,
     showIds: project?.showIds ?? [],
   });
+  const [autoRange, setAutoRange] = useState<DateRangeFilter>({ start: null, end: null });
   const [busy, setBusy] = useState(false);
   const available = seminars.filter((seminar) => !seminar.archived || form.showIds.includes(seminar.id));
+
+  function applyAutoSelect(next: DateRangeFilter) {
+    setAutoRange(next);
+    if (!next.start || !next.end) return;
+    const matched = seminarIdsOverlappingDateRange(available, next);
+    setForm((current) => ({ ...current, showIds: matched }));
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -543,6 +555,30 @@ function ProjectModal({ project, seminars, onClose, onSaved }: {
         <Field label="Name" wide><input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></Field>
         <Field label="Notes" wide><textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></Field>
         <label className="check"><input type="checkbox" checked={form.archived} onChange={(event) => setForm({ ...form, archived: event.target.checked })} /> Archived</label>
+        <div className="field wide">
+          <span>Auto-select seminars by date range</span>
+          <div className="date-filter-bar" style={{ marginTop: 8 }}>
+            <span className="date-filter-label">From</span>
+            <input
+              aria-label="Project seminar start date"
+              className="date-filter-input"
+              type="date"
+              value={autoRange.start ?? ''}
+              onChange={(event) => applyAutoSelect({ ...autoRange, start: event.target.value || null })}
+            />
+            <span className="date-filter-label">To</span>
+            <input
+              aria-label="Project seminar end date"
+              className="date-filter-input"
+              type="date"
+              value={autoRange.end ?? ''}
+              onChange={(event) => applyAutoSelect({ ...autoRange, end: event.target.value || null })}
+            />
+          </div>
+          <p className="small muted" style={{ marginTop: 6 }}>
+            When both dates are set, seminars whose dates overlap the range are selected. Checkboxes stay editable afterward.
+          </p>
+        </div>
         <div className="field wide">
           <span>Seminars / shows</span>
           {available.length === 0 ? <Empty>No active seminars are available.</Empty> : (

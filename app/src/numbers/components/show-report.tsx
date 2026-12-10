@@ -59,6 +59,13 @@ import {
   dateRangeLabel,
   type DateRangeFilter,
 } from '../lib/date-range';
+import {
+  buildCallCenterFinancialReport,
+  buildPersonTourReport,
+  formatParityMoney,
+  formatParityRateBps,
+  type PersonReportRole,
+} from '../lib/parity-reporting';
 import { DateRangeFilterControls } from './date-range-filter';
 function labeledNames(shows: readonly SavedReportShow[], field: 'presenterName' | 'directorName'): string[] {
   const names = new Set<string>();
@@ -98,10 +105,12 @@ type ReportState =
 
 export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const [state, setState] = useState<ReportState>({ status: 'loading' });
-  const [mode, setMode] = useState<'road' | 'call-center'>('road');
+  const [mode, setMode] = useState<'road' | 'call-center' | 'people'>('road');
   const [rep, setRep] = useState<string | null>(null);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [callTeam, setCallTeam] = useState<string | null>(null);
+  const [personRole, setPersonRole] = useState<PersonReportRole>('salesman');
+  const [personName, setPersonName] = useState('');
   const [showKey, setShowKey] = useState('ytd');
   const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [presenter, setPresenter] = useState<string | null>(null);
@@ -399,9 +408,35 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     ? (dateRangeIsActive(dateRange) ? dateRangeLabel(dateRange) : 'YTD — loaded shows')
     : (selectedShow?.tab ?? 'YTD — loaded shows');
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
+  const financeByDealId = new Map(financeRows.map((row) => [row.dealId, row]));
+  const callCenterFinancial = buildCallCenterFinancialReport({
+    records,
+    financeByDealId,
+    team: callTeam,
+    dateRange,
+  });
+  const personRoster = buildPersonTourReport({
+    records,
+    role: personRole,
+    person: '',
+    financeByDealId,
+    dateRange,
+  }).people;
+  const selectedPerson = personName && personRoster.includes(personName) ? personName : (personRoster[0] ?? '');
+  const personReport = buildPersonTourReport({
+    records,
+    role: personRole,
+    person: selectedPerson,
+    financeByDealId,
+    dateRange,
+  });
   const title =
-    mode === 'road' ? selectionTitle(showLabel, rep, teamName) : selectionTitle(showLabel, callTeam, null);
-  const includedShows = mode === 'road' ? report.includedShows : callCenter.includedShows;
+    mode === 'road'
+      ? selectionTitle(showLabel, rep, teamName)
+      : mode === 'people'
+        ? selectionTitle(showLabel, selectedPerson || null, null)
+        : selectionTitle(showLabel, callTeam, null);
+  const includedShows = mode === 'call-center' ? callCenter.includedShows : report.includedShows;
   const financeSummary = summarizeOfficeFinance(
     projectId || locationId
       ? financeRows.filter((row) => filteredShowKeys.has(reportShowKey(row.spreadsheetId, row.sheetId)))
@@ -416,8 +451,9 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         choices={[
           { id: 'road', label: 'Road reps' },
           { id: 'call-center', label: 'Call-center teams' },
+          { id: 'people', label: 'People' },
         ]}
-        onChange={(next) => setMode(next === 'call-center' ? 'call-center' : 'road')}
+        onChange={(next) => setMode(next === 'call-center' ? 'call-center' : next === 'people' ? 'people' : 'road')}
       />
       <Text style={styles.note}>
         Saved {new Date(state.snapshot.syncedAt).toLocaleString()}
@@ -511,7 +547,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
             <Text style={styles.note}>No confirmed road teams.</Text>
           ) : null}
         </>
-      ) : (
+      ) : mode === 'call-center' ? (
         <ChoiceRow
           label="Call-center team"
           value={callTeam ?? 'all'}
@@ -521,6 +557,29 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
           ]}
           onChange={(next) => setCallTeam(next === 'all' ? null : next)}
         />
+      ) : (
+        <>
+          <ChoiceRow
+            label="Role"
+            value={personRole}
+            choices={[
+              { id: 'salesman', label: 'Salesman' },
+              { id: 'presenter', label: 'Presenter' },
+              { id: 'director', label: 'Director' },
+            ]}
+            onChange={(next) => setPersonRole(next as PersonReportRole)}
+          />
+          <ChoiceRow
+            label="Person"
+            value={selectedPerson || 'none'}
+            choices={
+              personRoster.length === 0
+                ? [{ id: 'none', label: 'No people in range' }]
+                : personRoster.map((name) => ({ id: name, label: name }))
+            }
+            onChange={(next) => setPersonName(next === 'none' ? '' : next)}
+          />
+        </>
       )}
       <ChoiceRow
         label="Presenter"
@@ -553,8 +612,14 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
           group={report.selected}
           officeStatus={report.officeStatus}
         />
+      ) : mode === 'call-center' ? (
+        <CallCenterMetrics
+          metrics={callCenter.selected}
+          reasons={callCenter.reasons}
+          financial={callCenterFinancial}
+        />
       ) : (
-        <CallCenterMetrics metrics={callCenter.selected} reasons={callCenter.reasons} />
+        <PersonTourMetrics report={personReport} />
       )}
       {mode === 'road' ? (
       <Pressable
@@ -631,9 +696,18 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   );
 }
 
-function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCounts; reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory } }) {
+function CallCenterMetrics({
+  metrics,
+  reasons,
+  financial,
+}: {
+  metrics: CallCenterMetricCounts;
+  reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory };
+  financial: ReturnType<typeof buildCallCenterFinancialReport>;
+}) {
   const rate = callCenterShowRate(metrics);
   const share = (part: number) => callCenterShare(part, metrics.shown) ?? UNAVAILABLE_VALUE;
+  const selected = financial.selected;
   return (
     <View>
       <Metric label="Confirmed appointments" value={String(metrics.confirmed)} />
@@ -646,9 +720,42 @@ function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCoun
       <Metric label="POP %" value={share(metrics.pop)} />
       <Metric label="NQ %" value={share(metrics.nq)} />
       <Metric label="Purchase %" value={share(metrics.purchases)} />
+      {selected ? (
+        <>
+          <Text style={styles.subheading}>Financials (manifest Team)</Text>
+          <Metric label="Attended" value={String(selected.attendedCount)} />
+          <Metric label="Written volume" value={formatParityMoney(selected.writtenSaleCents)} />
+          <Metric label="Paid volume" value={formatParityMoney(selected.paidSaleCents)} />
+          <Metric label="No contract" value={String(selected.noContractCount)} />
+          <Metric label="Close rate" value={formatParityRateBps(selected.closeRateBps)} />
+          <Metric label="Collected" value={formatParityMoney(selected.collectedCents)} />
+        </>
+      ) : null}
       <ReasonBreakdown title="YES tour reasons" category={reasons.yes} noneMessage={UNAVAILABLE_VALUE} />
       <ReasonBreakdown title="POP tour reasons" category={reasons.pop} noneMessage={UNAVAILABLE_VALUE} />
       <ReasonBreakdown title="NQ tour reasons" category={reasons.nq} noneMessage={UNAVAILABLE_VALUE} />
+    </View>
+  );
+}
+
+function PersonTourMetrics({ report }: { report: ReturnType<typeof buildPersonTourReport> }) {
+  return (
+    <View>
+      <Text style={styles.subheading}>{report.person || 'Select a person'}</Text>
+      <Metric label="Attended" value={String(report.attendedCount)} />
+      <Metric label="YES / POP / NQ" value={`${report.yesCount} / ${report.popCount} / ${report.nqCount}`} />
+      <Metric label="Written" value={String(report.writtenCount)} />
+      <Metric label="Paid in Full" value={String(report.paidCount)} />
+      <Metric label="Unpaid written" value={String(report.unpaidWrittenCount)} />
+      <Metric label="Written volume" value={formatParityMoney(report.writtenSaleCents)} />
+      <Metric label="Collected" value={formatParityMoney(report.collectedCents)} />
+      {report.tours.slice(0, 40).map((tour) => (
+        <Text key={`${tour.bookingId}:${tour.showName}:${tour.showCode}`} style={styles.note}>
+          {tour.showStart ?? '—'} · {tour.showName || 'Show'} · {tour.bookingId || 'No booking'} · {tour.showCode}
+          {tour.written ? ` · ${formatParityMoney(tour.saleCents)}` : ' · No contract'}
+        </Text>
+      ))}
+      {report.tours.length > 40 ? <Text style={styles.note}>Showing first 40 tours.</Text> : null}
     </View>
   );
 }

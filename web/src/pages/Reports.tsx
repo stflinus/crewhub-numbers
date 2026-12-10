@@ -85,9 +85,21 @@ import {
   sharedAllocationCentsForShowIds,
   summarizeShowExpenseCents,
 } from '../../../app/src/numbers/lib/financial-report';
-import { downloadTextFile, repProfitabilityCsv } from '../../../app/src/numbers/lib/financial-export';
+import {
+  callCenterFinancialCsv,
+  downloadTextFile,
+  repProfitabilityCsv,
+  tourHistoryCsv,
+} from '../../../app/src/numbers/lib/financial-export';
+import {
+  buildCallCenterFinancialReport,
+  buildPersonTourReport,
+  formatParityMoney,
+  formatParityRateBps,
+  type PersonReportRole,
+} from '../../../app/src/numbers/lib/parity-reporting';
 
-type ReportMode = 'overview' | 'road' | 'call-center';
+type ReportMode = 'overview' | 'road' | 'call-center' | 'people';
 
 /** Same role gates as Layout/App for CrewHub report shortcuts. */
 const REPORT_SHORTCUTS: { to: string; label: string; roles?: Role[] }[] = [
@@ -151,6 +163,8 @@ export default function Reports() {
   const [rep, setRep] = useState<string | null>(null);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [callTeam, setCallTeam] = useState<string | null>(null);
+  const [personRole, setPersonRole] = useState<PersonReportRole>('salesman');
+  const [personName, setPersonName] = useState<string>('');
   const [showKey, setShowKey] = useState('ytd');
   const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [presenter, setPresenter] = useState<string | null>(null);
@@ -171,6 +185,7 @@ export default function Reports() {
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const loggedExceptions = useRef<string | null>(null);
   const reportMode: 'road' | 'call-center' = mode === 'call-center' ? 'call-center' : 'road';
+  const financeByDealId = new Map(financeRows.map((row) => [row.dealId, row]));
 
   function applyLoad(
     snapshot: Awaited<ReturnType<typeof loadReportSnapshot>>,
@@ -468,6 +483,32 @@ export default function Reports() {
     director,
     headers: reportHeaders(filteredSnapshot),
   });
+  const callCenterFinancial = buildCallCenterFinancialReport({
+    records,
+    deals: dealRows,
+    financeByDealId,
+    team: callTeam,
+    dateRange,
+  });
+  const personRoster = buildPersonTourReport({
+    records,
+    role: personRole,
+    person: '',
+    deals: dealRows,
+    financeByDealId,
+    dateRange,
+  }).people;
+  const selectedPerson = personName && personRoster.includes(personName)
+    ? personName
+    : (personRoster[0] ?? '');
+  const personReport = buildPersonTourReport({
+    records,
+    role: personRole,
+    person: selectedPerson,
+    deals: dealRows,
+    financeByDealId,
+    dateRange,
+  });
   const selectedShow = selected
     ? filteredShows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
     : undefined;
@@ -711,6 +752,7 @@ export default function Reports() {
           { value: 'overview', label: 'Overview' },
           { value: 'road', label: 'Road Reps' },
           { value: 'call-center', label: 'Call Centers' },
+          { value: 'people', label: 'People' },
         ]}
       />
       {reportShortcuts.length > 0 ? (
@@ -734,7 +776,16 @@ export default function Reports() {
           ) : null}
         </p>
 
-        {reportMode === 'road' ? (
+        {mode === 'people' ? (
+          <PersonTourHistoryPanel
+            role={personRole}
+            onRole={setPersonRole}
+            person={selectedPerson}
+            people={personRoster}
+            onPerson={setPersonName}
+            report={personReport}
+          />
+        ) : reportMode === 'road' ? (
           <GroupMetrics
             financeStatus={financeStatus}
             financeSummary={financeSummary}
@@ -763,7 +814,12 @@ export default function Reports() {
             sharedProjectCents={operatingSharedCents}
           />
         ) : (
-          <CallCenterMetrics metrics={callCenter.selected} reasons={callCenter.reasons} />
+          <CallCenterMetrics
+            metrics={callCenter.selected}
+            reasons={callCenter.reasons}
+            financial={callCenterFinancial}
+            canViewFinancials={canViewFinancials}
+          />
         )}
 
         {filteredMissingShows.length > 0 ? (
@@ -1099,9 +1155,132 @@ function GroupMetrics({
   );
 }
 
-function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCounts; reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory } }) {
+function PersonTourHistoryPanel({
+  role,
+  onRole,
+  person,
+  people,
+  onPerson,
+  report,
+}: {
+  role: PersonReportRole;
+  onRole: (role: PersonReportRole) => void;
+  person: string;
+  people: readonly string[];
+  onPerson: (name: string) => void;
+  report: ReturnType<typeof buildPersonTourReport>;
+}) {
+  return (
+    <div className="overview-stack">
+      <Card title="Individual report">
+        <p className="muted">
+          Tour history for a salesman, presenter, or director. Presenter and director are the same Master column C name for now.
+          Speculative presentation costs and Velocity-only fees are omitted.
+        </p>
+        <div className="form-grid" style={{ marginTop: 8 }}>
+          <Field label="Role">
+            <select aria-label="Person role" value={role} onChange={(event) => onRole(event.target.value as PersonReportRole)}>
+              <option value="salesman">Salesman</option>
+              <option value="presenter">Presenter</option>
+              <option value="director">Director</option>
+            </select>
+          </Field>
+          <Field label="Person">
+            <select
+              aria-label="Person"
+              value={person}
+              onChange={(event) => onPerson(event.target.value)}
+              disabled={people.length === 0}
+            >
+              {people.length === 0 ? <option value="">No people in range</option> : null}
+              {people.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      </Card>
+      {person ? (
+        <>
+          <div className="metric-grid">
+            <MetricCard label="Attended" value={String(report.attendedCount)} icon={Users} />
+            <MetricCard label="Written" value={String(report.writtenCount)} icon={Target} />
+            <MetricCard label="Paid in Full" value={String(report.paidCount)} icon={DollarSign} />
+            <MetricCard label="Written volume" value={formatParityMoney(report.writtenSaleCents)} icon={TrendingUp} />
+          </div>
+          <Card
+            title={`Tour history · ${person}`}
+            actions={(
+              <button
+                className="btn btn-ghost btn-sm print-hide"
+                type="button"
+                disabled={report.tours.length === 0}
+                onClick={() => downloadTextFile(
+                  `tour-history-${person.replace(/\s+/g, '-').toLowerCase()}.csv`,
+                  tourHistoryCsv(report.tours),
+                )}
+              >
+                Export CSV
+              </button>
+            )}
+          >
+            <MetricList rows={[
+              ['YES / POP / NQ', `${report.yesCount} / ${report.popCount} / ${report.nqCount}`],
+              ['Unpaid written', String(report.unpaidWrittenCount)],
+              ['Paid volume', formatParityMoney(report.paidSaleCents)],
+              ['Collected', formatParityMoney(report.collectedCents)],
+            ]} />
+            {report.tours.length === 0 ? <p className="muted">No tours for this person in the current filters.</p> : (
+              <div className="table-wrap" style={{ marginTop: 12 }}>
+                <table className="perf-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Show</th>
+                      <th>Booking</th>
+                      <th>Type</th>
+                      <th>Sale</th>
+                      <th>Status</th>
+                      <th>Collected</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.tours.map((tour) => (
+                      <tr key={`${tour.showName}:${tour.bookingId}:${tour.showCode}`}>
+                        <td>{tour.showStart ?? '—'}</td>
+                        <td>{tour.showName || '—'}</td>
+                        <td>{tour.bookingId || '—'}</td>
+                        <td>{tour.showCode}</td>
+                        <td>{formatParityMoney(tour.saleCents)}</td>
+                        <td>{tour.officeStatus ?? (tour.written ? '—' : 'No contract')}</td>
+                        <td>{formatParityMoney(tour.collectedCents)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function CallCenterMetrics({
+  metrics,
+  reasons,
+  financial,
+  canViewFinancials,
+}: {
+  metrics: CallCenterMetricCounts;
+  reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory };
+  financial: ReturnType<typeof buildCallCenterFinancialReport>;
+  canViewFinancials: boolean;
+}) {
   const rate = callCenterShowRate(metrics);
   const share = (part: number) => callCenterShare(part, metrics.shown) ?? UNAVAILABLE_VALUE;
+  const selected = financial.selected;
   return (
     <div className="overview-stack">
       <div className="metric-grid">
@@ -1110,6 +1289,61 @@ function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCoun
         <MetricCard label="Show rate" value={rate ?? UNAVAILABLE_VALUE} icon={TrendingUp} />
         <MetricCard label="Purchase %" value={share(metrics.purchases)} icon={DollarSign} />
       </div>
+      {canViewFinancials && selected ? (
+        <Card
+          title="Call-center financials"
+          actions={(
+            <button
+              className="btn btn-ghost btn-sm print-hide"
+              type="button"
+              onClick={() => downloadTextFile('call-center-financials.csv', callCenterFinancialCsv(financial.teams))}
+            >
+              Export CSV
+            </button>
+          )}
+        >
+          <p className="muted">
+            Grouped by manifest Team. Written volume uses valid sale prices. Collected is office-entered only.
+            Close rate is Paid in Full ÷ attended. C1/C6 client-number grouping is not used.
+          </p>
+          <div className="metric-grid">
+            <MetricCard label="Attended" value={String(selected.attendedCount)} icon={Users} />
+            <MetricCard label="Written volume" value={formatParityMoney(selected.writtenSaleCents)} icon={DollarSign} />
+            <MetricCard label="Paid volume" value={formatParityMoney(selected.paidSaleCents)} icon={DollarSign} />
+            <MetricCard label="Close rate" value={formatParityRateBps(selected.closeRateBps)} icon={TrendingUp} />
+          </div>
+          <div className="table-wrap">
+            <table className="perf-table">
+              <thead>
+                <tr>
+                  <th>Team</th>
+                  <th>Attended</th>
+                  <th>Written</th>
+                  <th>Paid</th>
+                  <th>No contract</th>
+                  <th>Written $</th>
+                  <th>Collected</th>
+                  <th>Close</th>
+                </tr>
+              </thead>
+              <tbody>
+                {financial.teams.map((team) => (
+                  <tr key={team.team}>
+                    <td>{team.team}</td>
+                    <td>{team.attendedCount}</td>
+                    <td>{team.writtenCount}</td>
+                    <td>{team.paidCount}</td>
+                    <td>{team.noContractCount}</td>
+                    <td>{formatParityMoney(team.writtenSaleCents)}</td>
+                    <td>{formatParityMoney(team.collectedCents)}</td>
+                    <td>{formatParityRateBps(team.closeRateBps)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
       <div className="tour-type-grid">
         <div className="tour-type-card tour-type-yes">
           <p className="metric-label">YES tours</p>

@@ -141,6 +141,126 @@ export function projectDealsCsv(report: ProjectDealReport): string {
   return toCsv(headers, rows);
 }
 
+export function projectNoContractCsv(
+  rows: readonly {
+    bookingId: string;
+    showName: string;
+    showStart: string | null;
+    showCode: string;
+    salesman: string;
+    presenterDirector: string;
+    callCenterTeam: string;
+    reason: string;
+  }[],
+): string {
+  return toCsv(
+    ['Show', 'Date', 'Booking ID', 'Type', 'Salesman', 'Presenter/Director', 'Call-center team', 'Reason'],
+    rows.map((row) => [
+      row.showName,
+      row.showStart ?? '',
+      row.bookingId,
+      row.showCode,
+      row.salesman,
+      row.presenterDirector,
+      row.callCenterTeam,
+      row.reason,
+    ]),
+  );
+}
+
+export function tourHistoryCsv(
+  rows: readonly {
+    bookingId: string;
+    showName: string;
+    showStart: string | null;
+    showCode: string;
+    salesman: string;
+    presenterDirector: string;
+    callCenterTeam: string;
+    saleCents: number | null;
+    officeStatus: string | null;
+    collectedCents: number | null;
+    reason: string;
+  }[],
+): string {
+  return toCsv(
+    [
+      'Show',
+      'Date',
+      'Booking ID',
+      'Type',
+      'Salesman',
+      'Presenter/Director',
+      'Call-center team',
+      'Written sale',
+      'Office status',
+      'Collected',
+      'Reason',
+    ],
+    rows.map((row) => [
+      row.showName,
+      row.showStart ?? '',
+      row.bookingId,
+      row.showCode,
+      row.salesman,
+      row.presenterDirector,
+      row.callCenterTeam,
+      formatMoneyCents(row.saleCents),
+      row.officeStatus ?? '',
+      formatMoneyCents(row.collectedCents),
+      row.reason,
+    ]),
+  );
+}
+
+export function callCenterFinancialCsv(
+  teams: readonly {
+    team: string;
+    attendedCount: number;
+    writtenCount: number;
+    paidCount: number;
+    unpaidWrittenCount: number;
+    noContractCount: number;
+    writtenSaleCents: number;
+    paidSaleCents: number;
+    unpaidSaleCents: number;
+    collectedCents: number | null;
+    closeRateBps: number | null;
+    unpaidWrittenPctBps: number | null;
+  }[],
+): string {
+  return toCsv(
+    [
+      'Call-center team',
+      'Attended',
+      'Written',
+      'Paid in Full',
+      'Unpaid written',
+      'No contract',
+      'Written volume',
+      'Paid volume',
+      'Unpaid volume',
+      'Collected',
+      'Close rate',
+      'Unpaid written %',
+    ],
+    teams.map((team) => [
+      team.team,
+      team.attendedCount,
+      team.writtenCount,
+      team.paidCount,
+      team.unpaidWrittenCount,
+      team.noContractCount,
+      formatMoneyCents(team.writtenSaleCents),
+      formatMoneyCents(team.paidSaleCents),
+      formatMoneyCents(team.unpaidSaleCents),
+      formatMoneyCents(team.collectedCents),
+      team.closeRateBps === null ? FINANCIAL_UNAVAILABLE : `${(team.closeRateBps / 100).toFixed(2)}%`,
+      team.unpaidWrittenPctBps === null ? FINANCIAL_UNAVAILABLE : `${(team.unpaidWrittenPctBps / 100).toFixed(2)}%`,
+    ]),
+  );
+}
+
 export function repProfitabilityCsv(rows: readonly RepProfitabilityRow[]): string {
   return toCsv(
     [

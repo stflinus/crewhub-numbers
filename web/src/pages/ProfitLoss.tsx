@@ -17,7 +17,7 @@ import {
   projectExpenseTotalCents,
   type SalesProject,
 } from '../../../app/src/numbers/lib/parse-projects';
-import { expenseLinesTotal, type PaidReimbursement } from '../../../app/src/numbers/lib/parse-expenses';
+import { expenseLinesTotal, type ExpenseSubmission, type PaidReimbursement } from '../../../app/src/numbers/lib/parse-expenses';
 import {
   FINANCIAL_RULE_CONFLICTS,
   FINANCIAL_UNAVAILABLE,
@@ -33,6 +33,11 @@ import {
   projectFinancialCsv,
   seminarFinancialCsv,
 } from '../../../app/src/numbers/lib/financial-export';
+import {
+  buildSeminarExpenseItemization,
+  formatParityMoney,
+  splitReimbursementAcrossShows,
+} from '../../../app/src/numbers/lib/parity-reporting';
 import type { OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
 import {
   civilDateFromInstant,
@@ -46,6 +51,7 @@ import { DateRangeFilterBar } from '../components/DateRangeFilter';
 import { Card, Empty, PageHeader, Spinner } from '../components/ui';
 import { formatRange } from '../lib/dates';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
+import { loadExpenseWorkspace } from '../lib/load-expenses';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { loadPaidReimbursements, loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
 import { loadSalesProjects } from '../lib/load-projects';
@@ -92,6 +98,7 @@ export default function ProfitLoss() {
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
   const [dateRange, setDateRange] = useState<DateRangeFilter>(clearedDateRange);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
+  const [expenseSubmissions, setExpenseSubmissions] = useState<ExpenseSubmission[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -117,6 +124,9 @@ export default function ProfitLoss() {
         setError(caught instanceof Error ? caught.message : 'Projects could not be loaded.');
         setProjects([]);
       });
+    void loadExpenseWorkspace()
+      .then((workspace) => setExpenseSubmissions([...workspace.submissions, ...workspace.review]))
+      .catch(() => setExpenseSubmissions([]));
     void loadDealOfficeFinance().then((result) => {
       if (result.state === 'ready') setFinance(result.rows);
     });
@@ -322,6 +332,102 @@ export default function ProfitLoss() {
           </form>
         </Card>
       )}
+
+      {selected ? (() => {
+        const itemization = buildSeminarExpenseItemization({
+          show: selected,
+          projects: selectedProject ? [selectedProject] : projects,
+          expenseSubmissions,
+        });
+        return (
+          <Card title="Itemized seminar expenses">
+            <p className="muted">
+              Category totals remain the show P&amp;L inputs. Shared project expense lines and associated reimbursements
+              (matched by seminar location) are listed for detail. Reimbursements stay outside show/project nets.
+            </p>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Item</th>
+                    <th>Detail</th>
+                    <th className="num">Amount</th>
+                    <th>In net</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {itemization.items.map((item, index) => (
+                    <tr key={`${item.source}:${item.label}:${index}`}>
+                      <td>{item.source === 'show_category' ? 'Category' : item.source === 'project_expense' ? 'Project' : 'Reimbursement'}</td>
+                      <td>{item.label}</td>
+                      <td>{item.detail}</td>
+                      <td className="num">{formatParityMoney(item.amountCents)}</td>
+                      <td>{item.inNet ? 'Yes' : 'No'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="total">
+                    <td colSpan={3}>Category total</td>
+                    <td className="num">{formatParityMoney(itemization.categoryTotalCents)}</td>
+                    <td />
+                  </tr>
+                  <tr>
+                    <td colSpan={3}>Shared project share</td>
+                    <td className="num">{formatParityMoney(itemization.projectShareCents)}</td>
+                    <td />
+                  </tr>
+                  <tr>
+                    <td colSpan={3}>Associated reimbursements</td>
+                    <td className="num">{formatParityMoney(itemization.reimbursementCents)}</td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </Card>
+        );
+      })() : null}
+
+      {selectedProject ? (
+        <Card title="Project reimbursement association preview">
+          <p className="muted">
+            Entering a project name as the expense form Location associates lines to that project label.
+            Even split below is a display helper for paid reimbursements tagged with this project name — amounts are not written into show categories.
+          </p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Show</th>
+                  <th className="num">Even-split preview of project-tagged reimbursements</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(() => {
+                  const tagged = expenseSubmissions.flatMap((submission) =>
+                    submission.lines
+                      .filter((line) => line.projectName === selectedProject.name && line.payer === 'personal')
+                      .map((line) => Number(line.amount.replace('.', ''))),
+                  );
+                  const total = tagged.reduce((sum, cents) => sum + cents, 0);
+                  const shares = splitReimbursementAcrossShows(total, selectedProject.showIds);
+                  return selectedProject.shows.map((show) => {
+                    const share = shares.find((row) => row.showId === show.id)?.amountCents ?? 0;
+                    return (
+                      <tr key={show.id}>
+                        <td>{show.name}</td>
+                        <td className="num">{formatParityMoney(share)}</td>
+                      </tr>
+                    );
+                  });
+                })()}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
 
       {projectSummary ? (
         <Card title={`Project P&L · ${projectSummary.projectName}`}>

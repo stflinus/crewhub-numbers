@@ -55,7 +55,11 @@ import { filterDirectoryRows, type DirectoryRow } from '../../../app/src/numbers
 import { dealStatusLabel, type DealRow, type DealStatus } from '../../../app/src/numbers/lib/parse-deals';
 import type { DealNote } from '../../../app/src/numbers/lib/parse-deal-notes';
 import { buildProjectDealReport, formatMoneyCents } from '../../../app/src/numbers/lib/financial-report';
-import { downloadTextFile, projectDealsCsv } from '../../../app/src/numbers/lib/financial-export';
+import { downloadTextFile, projectDealsCsv, projectNoContractCsv } from '../../../app/src/numbers/lib/financial-export';
+import { buildProjectNoContractTours } from '../../../app/src/numbers/lib/parity-reporting';
+import { loadReportSnapshot } from '../lib/load-show-report';
+import { reportRecords } from '../../../app/src/numbers/lib/report-snapshot';
+import type { ShowTaggedRecord } from '../../../app/src/numbers/lib/show-report';
 import type { OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
 import type { SalesProject } from '../../../app/src/numbers/lib/parse-projects';
 import { isRepName, repDisplayName, repNameKey } from '../../../app/src/numbers/lib/show-report';
@@ -133,11 +137,13 @@ export default function Deals() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
   const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
+  const [reportRecordsState, setReportRecordsState] = useState<ShowTaggedRecord[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     const loader = teamLeadOnly ? loadTeamDeals(dealView) : loadAllDeals(dealView);
-    void Promise.all([loader, loadPaymentConfirmations(), loadDealOfficeFinance()]).then(([result, payments, finance]) => {
+    void Promise.all([loader, loadPaymentConfirmations(), loadDealOfficeFinance(), loadReportSnapshot()]).then(
+      ([result, payments, finance, snapshot]) => {
       if (cancelled) return;
       if (result.state === 'error') {
         setState({
@@ -152,6 +158,7 @@ export default function Deals() {
       setState({ status: 'ready', rows: result.rows });
       setConfirmations(payments.state === 'ready' ? payments.rows : []);
       setFinanceRows(finance.state === 'ready' ? finance.rows : []);
+      setReportRecordsState(snapshot.state === 'ready' ? reportRecords(snapshot.snapshot) : []);
     });
     void loadSalesProjects(true)
       .then((next) => {
@@ -225,6 +232,16 @@ export default function Deals() {
   const projectDealReport = useMemo(
     () => (selectedProject ? buildProjectDealReport(dateScopedProjectRows, financeByDealId) : null),
     [selectedProject, dateScopedProjectRows, financeByDealId],
+  );
+  const projectNoContract = useMemo(
+    () => (selectedProject
+      ? buildProjectNoContractTours({
+        project: selectedProject,
+        records: reportRecordsState,
+        dateRange,
+      })
+      : null),
+    [selectedProject, reportRecordsState, dateRange],
   );
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
 
@@ -362,6 +379,7 @@ export default function Deals() {
           <p className="muted">
             Written sale totals stay contract amounts. Collected uses office-entered amount collected only.
             Unpaid written deals stay Canceled until marked Paid in Full. Counts use one row per written deal.
+            No-contract tours are attended YES/POP/NQ rows without a valid written sale — they are not invented deals.
           </p>
           <div className="table-wrap">
             <table className="pl-sheet">
@@ -378,9 +396,59 @@ export default function Deals() {
                   <td>Unpaid written · written sales</td>
                   <td className="num">{projectDealReport.unpaidCount} · {formatMoneyCents(projectDealReport.unpaidSaleCents)}</td>
                 </tr>
+                <tr>
+                  <td>No contract · attended tours</td>
+                  <td className="num">{projectNoContract?.noContractCount ?? 0}</td>
+                </tr>
+                <tr>
+                  <td>Attended tours in project (snapshot)</td>
+                  <td className="num">{projectNoContract?.attendedCount ?? 0}</td>
+                </tr>
               </tbody>
             </table>
           </div>
+          {projectNoContract && projectNoContract.noContract.length > 0 ? (
+            <div className="stack" style={{ marginTop: 12, gap: 8 }}>
+              <div className="actions print-hide">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  type="button"
+                  onClick={() => downloadTextFile(
+                    `project-no-contract-${selectedProject.name.replace(/\s+/g, '-').toLowerCase()}.csv`,
+                    projectNoContractCsv(projectNoContract.noContract),
+                  )}
+                >
+                  Export no-contract CSV
+                </button>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Show</th>
+                      <th>Booking</th>
+                      <th>Type</th>
+                      <th>Salesman</th>
+                      <th>Presenter/Director</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {projectNoContract.noContract.map((tour) => (
+                      <tr key={`${tour.showName}:${tour.bookingId}`}>
+                        <td>{tour.showStart ?? '—'}</td>
+                        <td>{tour.showName || '—'}</td>
+                        <td>{tour.bookingId || '—'}</td>
+                        <td>{tour.showCode}</td>
+                        <td>{tour.salesman || '—'}</td>
+                        <td>{tour.presenterDirector || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
         </Card>
       ) : null}
 

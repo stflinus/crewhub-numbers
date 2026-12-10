@@ -114,9 +114,10 @@ export function dateRangeLabel(range: DateRangeFilter): string {
 
 /** Instant/timestamptz → Chicago civil date when possible; otherwise first 10 chars if ISO day. */
 export function civilDateFromInstant(value: string | null | undefined): string | null {
-  if (!value) return null;
-  if (isIsoDay(value)) return value;
-  if (isIsoDay(value.slice(0, 10)) && (value.length === 10 || value[10] === 'T' || value[10] === ' ')) {
+  if (typeof value !== 'string' || value === '') return null;
+  if (ISO_DAY.test(value)) return value;
+  const prefix = value.slice(0, 10);
+  if (ISO_DAY.test(prefix) && (value.length === 10 || value[10] === 'T' || value[10] === ' ')) {
     // Prefer explicit calendar prefix for date-only and timestamptz strings.
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
@@ -127,9 +128,9 @@ export function civilDateFromInstant(value: string | null | undefined): string |
       }).formatToParts(new Date(value));
       const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
       const day = `${part('year')}-${part('month')}-${part('day')}`;
-      return isIsoDay(day) ? day : value.slice(0, 10);
+      return ISO_DAY.test(day) ? day : prefix;
     } catch {
-      return isIsoDay(value.slice(0, 10)) ? value.slice(0, 10) : null;
+      return ISO_DAY.test(prefix) ? prefix : null;
     }
   }
   return null;
