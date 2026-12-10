@@ -1,3 +1,25 @@
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Bookmark,
+  CalendarDays,
+  FolderKanban,
+  Handshake,
+  LayoutDashboard,
+  LifeBuoy,
+  LineChart,
+  LogOut,
+  type LucideIcon,
+  Menu,
+  Plane,
+  Receipt,
+  Users,
+  UsersRound,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router';
 import { APP_NAME, APP_TAGLINE } from '../config';
@@ -7,24 +29,30 @@ import { useData } from '../lib/data';
 import { formatRoles, Role } from '../lib/types';
 import { supabase } from '../lib/supabase';
 
-interface NavItem { to: string; label: string; roles?: Role[] }
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  roles?: Role[];
+}
 
 const NAV: NavItem[] = [
-  { to: '/', label: 'Dashboard' },
-  { to: '/calendar', label: 'Calendar' },
-  { to: '/travel', label: 'Travel', roles: ['admin', 'travel_manager', 'team_lead', 'rep'] },
-  { to: '/pay', label: 'Pay' },
-  { to: '/expenses', label: 'Expenses' },
-  { to: '/time-off', label: 'Time Off' },
-  { to: '/help-desk', label: 'Help Desk' },
-  { to: '/reports', label: 'Reports', roles: ['admin', 'support', 'rep', 'team_lead'] },
-  { to: '/bookings', label: 'Bookings', roles: ['admin', 'support'] },
-  { to: '/deals', label: 'Deals', roles: ['admin', 'support', 'team_lead'] },
-  { to: '/profit-loss', label: 'P&L', roles: ['admin'] },
-  { to: '/people', label: 'People', roles: ['admin'] },
-  { to: '/teams', label: 'Teams', roles: ['admin'] },
-  { to: '/activity', label: 'Activity', roles: ['admin'] },
-  { to: '/errors', label: 'Errors', roles: ['admin'] },
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/calendar', label: 'Calendar', icon: CalendarDays },
+  { to: '/travel', label: 'Travel', icon: Plane, roles: ['admin', 'travel_manager', 'team_lead', 'rep'] },
+  { to: '/pay', label: 'Pay', icon: Wallet },
+  { to: '/expenses', label: 'Expenses', icon: Receipt },
+  { to: '/time-off', label: 'Time Off', icon: CalendarDays },
+  { to: '/help-desk', label: 'Help Desk', icon: LifeBuoy },
+  { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['admin', 'support', 'rep', 'team_lead'] },
+  { to: '/bookings', label: 'Bookings', icon: Bookmark, roles: ['admin', 'support'] },
+  { to: '/deals', label: 'Deals', icon: Handshake, roles: ['admin', 'support', 'team_lead'] },
+  { to: '/profit-loss', label: 'P&L', icon: LineChart, roles: ['admin'] },
+  { to: '/projects', label: 'Projects', icon: FolderKanban, roles: ['admin'] },
+  { to: '/people', label: 'People', icon: Users, roles: ['admin'] },
+  { to: '/teams', label: 'Teams', icon: UsersRound, roles: ['admin'] },
+  { to: '/activity', label: 'Activity', icon: Activity, roles: ['admin'] },
+  { to: '/errors', label: 'Errors', icon: AlertTriangle, roles: ['admin'] },
 ];
 
 export default function Layout() {
@@ -65,23 +93,36 @@ export default function Layout() {
             <span className="brand-mark">{APP_NAME.slice(0, 2).toUpperCase()}</span>
             <span className="brand-text">
               <strong>{APP_NAME}</strong>
-              <small>{APP_TAGLINE}</small>
+              <small className="brand-tag">{APP_TAGLINE}</small>
             </span>
           </NavLink>
-          <button className="menu-btn" aria-label="Menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            <span /><span /><span />
+          <button
+            className="menu-btn"
+            aria-label={open ? 'Close menu' : 'Menu'}
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open ? <X className="menu-icon" aria-hidden /> : <Menu className="menu-icon" aria-hidden />}
           </button>
           <nav className={`nav ${open ? 'open' : ''}`}>
-            {items.map((n) => (
-              <NavLink key={n.to} to={n.to} end={n.to === '/'}>
-                {n.label}
-                {n.to === '/errors' && openErrors > 0 && <span className="count">{openErrors}</span>}
-                {n.to === '/help-desk' && openTickets > 0 && <span className="count">{openTickets}</span>}
-              </NavLink>
-            ))}
+            <div className="nav-scroll">
+              {items.map((n) => {
+                const Icon = n.icon;
+                return (
+                  <NavLink key={n.to} to={n.to} end={n.to === '/'}>
+                    <Icon className="nav-icon" aria-hidden />
+                    <span className="nav-label">{n.label}</span>
+                    {n.to === '/errors' && openErrors > 0 && <span className="count">{openErrors}</span>}
+                    {n.to === '/help-desk' && openTickets > 0 && <span className="count">{openTickets}</span>}
+                  </NavLink>
+                );
+              })}
+            </div>
             {!locked && (
               <NavLink to="/notifications" className="nav-notify">
-                Notifications{unread > 0 && <span className="count">{unread}</span>}
+                <Bell className="nav-icon" aria-hidden />
+                <span className="nav-label">Notifications</span>
+                {unread > 0 && <span className="count">{unread}</span>}
               </NavLink>
             )}
             <div className="nav-user">
@@ -92,7 +133,10 @@ export default function Layout() {
                   <small>{formatRoles(me)}</small>
                 </span>
               </NavLink>
-              <button className="btn btn-ghost btn-sm" onClick={() => void signOut()}>Sign out</button>
+              <button className="nav-logout" type="button" onClick={() => void signOut()} aria-label="Sign out">
+                <LogOut className="nav-icon" aria-hidden />
+                <span className="nav-label">Sign out</span>
+              </button>
             </div>
           </nav>
         </div>

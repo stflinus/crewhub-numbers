@@ -19,6 +19,7 @@ export type DealCorrectionStatus =
 export type DealRow = {
   dealId: string;
   bookingId: string;
+  showId: string;
   showName: string;
   showCode: string;
   clientGivenName: string;
@@ -170,6 +171,7 @@ export function interpretDeals(
     const row = entry as Record<string, unknown>;
     const dealId = textValue(row.deal_id)?.trim();
     const bookingId = textValue(row.booking_id)?.trim();
+    const showId = textValue(row.show_id)?.trim();
     const showName = textValue(row.show_name)?.trim();
     const showCode = textValue(row.show_code);
     const clientGivenName = textValue(row.client_given_name);
@@ -185,6 +187,8 @@ export function interpretDeals(
     if (
       !dealId ||
       bookingId === undefined ||
+      !showId ||
+      !teamIdPattern.test(showId) ||
       !showName ||
       showCode === undefined ||
       clientGivenName === undefined ||
@@ -341,6 +345,7 @@ export function interpretDeals(
     rows.push({
       dealId,
       bookingId,
+      showId,
       showName,
       showCode,
       clientGivenName,

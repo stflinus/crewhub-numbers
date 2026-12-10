@@ -6,9 +6,16 @@ import { summarizeOfficeFinance, type OfficeFinanceRow } from '../lib/deal-offic
 import { loadActiveDealOfficeCorrections } from '../lib/load-deal-corrections';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { loadSalesLocations, loadSalesProjects } from '../lib/load-projects';
 import { loadConfirmedRoadTeams } from '../lib/load-report-teams';
 import { loadReportSnapshot, syncReportSnapshot } from '../lib/load-report-snapshot';
 import { reportPayments } from '../lib/payment-confirmations';
+import {
+  locationMatchesShow,
+  projectShowKeys,
+  type SalesLocation,
+  type SalesProject,
+} from '../lib/parse-projects';
 import {
   applyOfficeCorrectionsToSnapshot,
   parseReportShowKey,
@@ -65,6 +72,16 @@ function labeledNames(shows: readonly SavedReportShow[], field: 'presenterName' 
   return [...names].sort((left, right) => left.localeCompare(right));
 }
 
+function matchesReportFilters(
+  show: { spreadsheetId: string; sheetId: number; tab: string },
+  projectKeys: Set<string> | null,
+  location: SalesLocation | null,
+): boolean {
+  if (projectKeys && !projectKeys.has(reportShowKey(show.spreadsheetId, show.sheetId))) return false;
+  const locationLabel = show.tab.split(' — ')[0]?.trim() || null;
+  return !location || locationMatchesShow(location.name, show.tab, locationLabel);
+}
+
 type ReportState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
@@ -80,6 +97,10 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   const [showKey, setShowKey] = useState('ytd');
   const [presenter, setPresenter] = useState<string | null>(null);
   const [director, setDirector] = useState<string | null>(null);
+  const [projects, setProjects] = useState<SalesProject[]>([]);
+  const [locations, setLocations] = useState<SalesLocation[]>([]);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [locationId, setLocationId] = useState<string | null>(null);
   const [payments, setPayments] = useState<ReportPayment[]>([]);
   const [officeStatus, setOfficeStatus] = useState<'ready' | 'unavailable'>('unavailable');
   const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
@@ -167,27 +188,66 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    void loadSalesProjects(true)
+      .then((next) => {
+        if (!cancelled) setProjects(next);
+      })
+      .catch(() => {
+        void logQuietError('reports/projects', 'Projects could not be loaded.', '/reports');
+      });
+    void loadSalesLocations(false)
+      .then((next) => {
+        if (!cancelled) setLocations(next);
+      })
+      .catch(() => {
+        void logQuietError('reports/locations', 'Locations could not be loaded.', '/reports');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (state.status !== 'ready' || showKey === 'ytd') return;
+    const project = projects.find((item) => item.id === projectId) ?? null;
+    const location = locations.find((item) => item.id === locationId) ?? null;
+    const projectKeys = project ? projectShowKeys(project) : null;
+    const remainsAvailable = state.snapshot.shows.some(
+      (show) => reportShowKey(show.spreadsheetId, show.sheetId) === showKey
+        && matchesReportFilters(show, projectKeys, location),
+    );
+    if (!remainsAvailable) setShowKey('ytd');
+  }, [state, showKey, projects, locations, projectId, locationId]);
+
+  useEffect(() => {
     if (state.status !== 'ready' || mode !== 'road') {
       return;
     }
+    const project = projects.find((item) => item.id === projectId) ?? null;
+    const location = locations.find((item) => item.id === locationId) ?? null;
+    const projectKeys = project ? projectShowKeys(project) : null;
+    const scopedShows = state.snapshot.shows.filter((show) => matchesReportFilters(show, projectKeys, location));
+    const scopedMissingShows = state.snapshot.missingShows.filter((show) => matchesReportFilters(show, projectKeys, location));
+    const scopedSnapshot = { ...state.snapshot, shows: scopedShows, missingShows: scopedMissingShows };
     const selectedShow = showKey === 'ytd' ? null : parseReportShowKey(showKey);
     const showSelection: ShowSelection = selectedShow?.sheetId ?? 'ytd';
     const built = buildShowReport({
-      records: reportRecords(state.snapshot),
+      records: reportRecords(scopedSnapshot),
       mappings: state.teams,
       rep,
       teamId,
-      teamLeads: reportTeamLeads(state.snapshot),
+      teamLeads: reportTeamLeads(scopedSnapshot),
       showSelection,
       spreadsheetId: selectedShow?.spreadsheetId,
       asOf: reportAsOf(new Date()),
-      missingShows: state.snapshot.missingShows,
-      outsideColumnRows: state.snapshot.shows.flatMap((show) => show.outsideColumnRows),
+      missingShows: scopedMissingShows,
+      outsideColumnRows: scopedShows.flatMap((show) => show.outsideColumnRows),
       coverage: null,
-      coverages: state.snapshot.shows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
+      coverages: scopedShows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
       presenter,
       director,
-      headers: reportHeaders(state.snapshot),
+      headers: reportHeaders(scopedSnapshot),
       payments,
       officeStatus,
     });
@@ -205,7 +265,21 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         { samples: group.samples.slice(0, 5) },
       );
     }
-  }, [state, mode, showKey, rep, teamId, presenter, director, payments, officeStatus]);
+  }, [
+    state,
+    mode,
+    showKey,
+    rep,
+    teamId,
+    presenter,
+    director,
+    payments,
+    officeStatus,
+    projects,
+    locations,
+    projectId,
+    locationId,
+  ]);
 
   async function sync() {
     setSyncing(true);
@@ -249,8 +323,25 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
 
   const selected = showKey === 'ytd' ? null : parseReportShowKey(showKey);
   const showSelection: ShowSelection = selected?.sheetId ?? 'ytd';
-  const records = reportRecords(state.snapshot);
-  const teamLeads = reportTeamLeads(state.snapshot);
+  const selectedProject = projects.find((project) => project.id === projectId) ?? null;
+  const selectedLocation = locations.find((location) => location.id === locationId) ?? null;
+  const selectedProjectKeys = selectedProject ? projectShowKeys(selectedProject) : null;
+  const filteredShows = state.snapshot.shows.filter(
+    (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
+  );
+  const filteredMissingShows = state.snapshot.missingShows.filter(
+    (show) => matchesReportFilters(show, selectedProjectKeys, selectedLocation),
+  );
+  const filteredSnapshot = {
+    ...state.snapshot,
+    shows: filteredShows,
+    missingShows: filteredMissingShows,
+  };
+  const filteredShowKeys = new Set(
+    filteredShows.map((show) => reportShowKey(show.spreadsheetId, show.sheetId)),
+  );
+  const records = reportRecords(filteredSnapshot);
+  const teamLeads = reportTeamLeads(filteredSnapshot);
   const asOf = reportAsOf(new Date());
   const report = buildShowReport({
     records,
@@ -261,13 +352,13 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     showSelection,
     spreadsheetId: selected?.spreadsheetId,
     asOf,
-    missingShows: state.snapshot.missingShows,
-    outsideColumnRows: state.snapshot.shows.flatMap((show) => show.outsideColumnRows),
+    missingShows: filteredMissingShows,
+    outsideColumnRows: filteredShows.flatMap((show) => show.outsideColumnRows),
     coverage: null,
-    coverages: state.snapshot.shows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
+    coverages: filteredShows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
     presenter,
     director,
-    headers: reportHeaders(state.snapshot),
+    headers: reportHeaders(filteredSnapshot),
     payments,
     officeStatus,
   });
@@ -279,10 +370,10 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     team: callTeam,
     presenter,
     director,
-    headers: reportHeaders(state.snapshot),
+    headers: reportHeaders(filteredSnapshot),
   });
   const selectedShow = selected
-    ? state.snapshot.shows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
+    ? filteredShows.find((show) => show.spreadsheetId === selected.spreadsheetId && show.sheetId === selected.sheetId)
     : undefined;
   const showLabel = showSelection === 'ytd' ? 'YTD — loaded shows' : (selectedShow?.tab ?? 'YTD — loaded shows');
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
@@ -290,7 +381,9 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
     mode === 'road' ? selectionTitle(showLabel, rep, teamName) : selectionTitle(showLabel, callTeam, null);
   const includedShows = mode === 'road' ? report.includedShows : callCenter.includedShows;
   const financeSummary = summarizeOfficeFinance(
-    financeRows,
+    projectId || locationId
+      ? financeRows.filter((row) => filteredShowKeys.has(reportShowKey(row.spreadsheetId, row.sheetId)))
+      : financeRows,
     selected ? { spreadsheetId: selected.spreadsheetId, sheetId: selected.sheetId } : 'ytd',
   );
   return (
@@ -321,11 +414,32 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
       ) : null}
       {syncMessage ? <Text style={styles.note}>{syncMessage}</Text> : null}
       <ChoiceRow
+        label="Project"
+        value={projectId ?? 'all'}
+        choices={[
+          { id: 'all', label: 'All projects' },
+          ...projects.map((project) => ({
+            id: project.id,
+            label: `${project.name}${project.archived ? ' (archived)' : ''}`,
+          })),
+        ]}
+        onChange={(next) => setProjectId(next === 'all' ? null : next)}
+      />
+      <ChoiceRow
+        label="Location"
+        value={locationId ?? 'all'}
+        choices={[
+          { id: 'all', label: 'All locations' },
+          ...locations.map((location) => ({ id: location.id, label: location.name })),
+        ]}
+        onChange={(next) => setLocationId(next === 'all' ? null : next)}
+      />
+      <ChoiceRow
         label="Show"
         value={selected ? reportShowKey(selected.spreadsheetId, selected.sheetId) : 'ytd'}
         choices={[
           { id: 'ytd', label: 'YTD — loaded shows' },
-          ...state.snapshot.shows.map((show) => ({
+          ...filteredShows.map((show) => ({
             id: reportShowKey(show.spreadsheetId, show.sheetId),
             label: show.tab,
           })),
@@ -338,7 +452,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
           const parsed = parseReportShowKey(next);
           setShowKey(
             parsed &&
-              state.snapshot.shows.some((show) => show.spreadsheetId === parsed.spreadsheetId && show.sheetId === parsed.sheetId)
+              filteredShows.some((show) => show.spreadsheetId === parsed.spreadsheetId && show.sheetId === parsed.sheetId)
               ? next
               : 'ytd',
           );
@@ -383,7 +497,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         value={presenter ?? 'all'}
         choices={[
           { id: 'all', label: 'All presenters' },
-          ...labeledNames(state.snapshot.shows, 'presenterName').map((name) => ({ id: name, label: name })),
+          ...labeledNames(filteredShows, 'presenterName').map((name) => ({ id: name, label: name })),
         ]}
         onChange={(next) => setPresenter(next === 'all' ? null : next)}
       />
@@ -392,7 +506,7 @@ export function ShowReportPanel({ canSync = false }: { canSync?: boolean }) {
         value={director ?? 'all'}
         choices={[
           { id: 'all', label: 'All directors' },
-          ...labeledNames(state.snapshot.shows, 'directorName').map((name) => ({ id: name, label: name })),
+          ...labeledNames(filteredShows, 'directorName').map((name) => ({ id: name, label: name })),
         ]}
         onChange={(next) => setDirector(next === 'all' ? null : next)}
       />
@@ -651,7 +765,7 @@ function ChoiceRow({
             onPress={() => onChange(choice.id)}
             style={selected ? styles.choiceSelected : styles.choice}
           >
-            <Text style={styles.choiceText}>{choice.label}</Text>
+            <Text style={selected ? styles.choiceTextSelected : styles.choiceText}>{choice.label}</Text>
           </Pressable>
         );
       })}
@@ -665,65 +779,84 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     padding: 24,
+    backgroundColor: '#f4f6f9',
   },
   list: {
-    padding: 24,
+    padding: 20,
+    backgroundColor: '#f4f6f9',
   },
   heading: {
     fontSize: 20,
-    fontWeight: '600',
+    fontWeight: '700',
     marginTop: 16,
+    color: '#0f172a',
+    letterSpacing: -0.3,
   },
   subheading: {
-    fontSize: 17,
-    fontWeight: '600',
-    marginTop: 12,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 14,
+    color: '#0f172a',
   },
   note: {
-    fontSize: 14,
+    fontSize: 13,
     marginTop: 6,
+    color: '#64748b',
   },
   line: {
-    fontSize: 16,
-    marginTop: 4,
+    fontSize: 15,
+    marginTop: 6,
+    color: '#0f172a',
   },
   message: {
     fontSize: 16,
     marginTop: 12,
     textAlign: 'center',
+    color: '#0f172a',
   },
   choices: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 10,
   },
   choiceLabel: {
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
     marginRight: 8,
+    color: '#64748b',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
   },
   choice: {
-    borderColor: '#666',
+    borderColor: '#e2e8f0',
     borderWidth: 1,
-    borderRadius: 6,
+    borderRadius: 8,
     marginRight: 8,
     marginTop: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: '#ffffff',
   },
   choiceSelected: {
-    borderColor: '#163',
+    borderColor: '#2563eb',
     borderWidth: 1,
-    borderRadius: 6,
+    borderRadius: 8,
     marginRight: 8,
     marginTop: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    backgroundColor: '#e7f3ec',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: '#2563eb',
   },
   choiceText: {
-    fontSize: 15,
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0f172a',
+  },
+  choiceTextSelected: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#ffffff',
   },
   detailsButton: {
     alignSelf: 'flex-start',

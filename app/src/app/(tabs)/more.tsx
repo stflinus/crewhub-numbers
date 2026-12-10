@@ -41,6 +41,7 @@ export default function More() {
       {!locked && (isAdmin(me) || isTravel(me)) && !!WEB_URL && (
         <Card title="On the website" sub="These are easier on a computer, so they open the CrewHub website">
           {isAdmin(me) && <Row icon="cloud-upload-outline" title="Upload paystubs" onPress={() => web('/pay')} />}
+          {isAdmin(me) && <Row icon="folder-outline" title="Projects" onPress={() => web('/projects')} />}
           <Row icon="airplane-outline" title="Add or edit trips" onPress={() => web('/travel')} last />
         </Card>
       )}

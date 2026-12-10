@@ -1,18 +1,19 @@
-// Colors match the CrewHub website.
+// Colors match Velocity Sales Tracker / CrewHub website dashboard surface.
 export const C = {
   bg: '#f4f6f9',
   card: '#ffffff',
-  text: '#101828',
-  muted: '#667085',
-  line: '#e3e8ef',
-  accent: '#1e6fd9',
-  accentDark: '#1257b0',
-  navy: '#0f2742',
-  green: '#067647', greenBg: '#ecfdf3',
-  red: '#b42318', redBg: '#fef3f2',
-  amber: '#b54708', amberBg: '#fffaeb',
-  blueBg: '#eff5ff',
-  greyBg: '#f2f4f7',
+  text: '#0f172a',
+  muted: '#64748b',
+  line: '#e2e8f0',
+  accent: '#3b82f6',
+  accentDark: '#2563eb',
+  accentSoft: 'rgba(59, 130, 246, 0.12)',
+  navy: '#0f172a',
+  green: '#10b981', greenBg: '#ecfdf5',
+  red: '#ef4444', redBg: '#fef2f2',
+  amber: '#f59e0b', amberBg: '#fffbeb',
+  blueBg: '#eff6ff',
+  greyBg: '#f1f5f9',
 };
 export type Tone = 'green' | 'red' | 'amber' | 'blue' | 'grey';
 export const TONE: Record<Tone, { fg: string; bg: string }> = {

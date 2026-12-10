@@ -15,7 +15,7 @@ import { configured } from '../lib/supabase';
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <AuthProvider>
         <Gate />
       </AuthProvider>
@@ -24,9 +24,10 @@ export default function RootLayout() {
 }
 
 const header = {
-  headerStyle: { backgroundColor: C.navy },
-  headerTintColor: '#fff',
-  headerTitleStyle: { fontWeight: '700' as const },
+  headerStyle: { backgroundColor: C.card },
+  headerTintColor: C.text,
+  headerTitleStyle: { fontWeight: '700' as const, color: C.text },
+  headerShadowVisible: true,
   headerBackTitle: 'Back',
   contentStyle: { backgroundColor: C.bg },
 };

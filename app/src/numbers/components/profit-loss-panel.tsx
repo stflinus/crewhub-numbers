@@ -3,8 +3,16 @@ import { Pressable, Text, View } from 'react-native';
 import { Button, Card, Empty, Field, Loading, Muted, s, Screen } from '../../components/ui';
 import { formatRange } from '../../lib/dates';
 import { C } from '../../components/theme';
+import { loadSalesProjects } from '../lib/load-projects';
 import { loadPaidReimbursements, loadShowProfitLoss, saveShowExpense } from '../lib/load-profit-loss';
 import { expenseLinesTotal, type PaidReimbursement } from '../lib/parse-expenses';
+import {
+  PROJECT_EXPENSE_CATEGORIES,
+  allocateProjectExpenseCents,
+  formatProjectCents,
+  projectExpenseTotalCents,
+  type SalesProject,
+} from '../lib/parse-projects';
 import {
   SHOW_EXPENSE_CATEGORIES,
   combineShowProfitLoss,
@@ -17,6 +25,7 @@ import {
 } from '../lib/parse-profit-loss';
 
 const ALL_SHOWS = 'all';
+const ALL_PROJECTS = 'all';
 const MISSING_COST_NOTICE = 'Some costs are missing. A blank amount has not been entered, and $0.00 is a confirmed zero. Total expenses and net profit/loss stay blank until every category is entered.';
 
 function money(amount: string): string {
@@ -32,7 +41,10 @@ function amountText(amount: string | null): string {
 
 export function ProfitLossPanel() {
   const [shows, setShows] = useState<ShowProfitLoss[] | null>(null);
+  const [projects, setProjects] = useState<SalesProject[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState(ALL_PROJECTS);
   const [selectedId, setSelectedId] = useState(ALL_SHOWS);
+  const [openProjects, setOpenProjects] = useState(false);
   const [openShows, setOpenShows] = useState(false);
   const [drafts, setDrafts] = useState<Record<ShowExpenseCategory, string> | null>(null);
   const [paid, setPaid] = useState<PaidReimbursement[] | null>(null);
@@ -41,9 +53,21 @@ export function ProfitLossPanel() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const next = await loadShowProfitLoss();
+    const [next, nextProjects] = await Promise.all([
+      loadShowProfitLoss(),
+      loadSalesProjects(true).catch((caught: unknown) => {
+        setError(caught instanceof Error ? caught.message : 'Projects could not be loaded.');
+        return null;
+      }),
+    ]);
     setShows(next);
     setSelectedId((current) => (current !== ALL_SHOWS && next.some((show) => show.showId === current) ? current : ALL_SHOWS));
+    if (nextProjects) {
+      setProjects(nextProjects);
+      setSelectedProjectId((current) => (
+        current !== ALL_PROJECTS && nextProjects.some((project) => project.id === current) ? current : ALL_PROJECTS
+      ));
+    }
   }, []);
 
   useEffect(() => {
@@ -56,20 +80,23 @@ export function ProfitLossPanel() {
 
   useEffect(() => {
     let cancelled = false;
-    void loadShowProfitLoss()
-      .then((next) => {
-        if (cancelled) return;
-        setShows(next);
-        setSelectedId((current) => (current !== ALL_SHOWS && next.some((show) => show.showId === current) ? current : ALL_SHOWS));
-      })
+    void load()
       .catch((caught: unknown) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : 'Show profit and loss could not be loaded.');
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [load]);
 
-  const selected = shows?.find((show) => show.showId === selectedId) ?? null;
-  const combined = shows && shows.length > 0 ? combineShowProfitLoss(shows) : null;
+  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null;
+  const projectShowIds = selectedProject ? new Set(selectedProject.showIds) : null;
+  const availableShows = shows?.filter((show) => !projectShowIds || projectShowIds.has(show.showId)) ?? null;
+  const selected = availableShows?.find((show) => show.showId === selectedId) ?? null;
+  const combined = availableShows && availableShows.length > 0 ? combineShowProfitLoss(availableShows) : null;
+  useEffect(() => {
+    if (selectedId !== ALL_SHOWS && availableShows && !availableShows.some((show) => show.showId === selectedId)) {
+      setSelectedId(ALL_SHOWS);
+    }
+  }, [availableShows, selectedId]);
   const draftKey = selected
     ? `${selected.showId}:${SHOW_EXPENSE_CATEGORIES.map(([category]) => selected.expenses[category] ?? '').join('|')}`
     : 'all';
@@ -119,7 +146,7 @@ export function ProfitLossPanel() {
   const total = viewExpenses ? enteredExpenseTotal(viewExpenses) : null;
   const profit = weGotPaid && viewExpenses ? showProfitLoss(weGotPaid, viewExpenses) : null;
   const missing = viewExpenses ? missingExpenseCategories(viewExpenses) : [];
-  const showLabel = selected?.showName ?? 'All shows';
+  const showLabel = selected?.showName ?? (selectedProject ? `${selectedProject.name} — all shows` : 'All shows');
 
   return (
     <Screen onRefresh={load}>
@@ -129,7 +156,27 @@ export function ProfitLossPanel() {
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}
-      {!shows ? (error ? null : <Loading />) : shows.length === 0 || !viewExpenses || weGotPaid === null ? <Empty>No shows are available.</Empty> : (
+      {shows ? (
+        <Card title="Project">
+          <Text style={s.label}>Project</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Project ${selectedProject?.name ?? 'All projects'}`} onPress={() => setOpenProjects((open) => !open)} style={s.input}>
+            <Text style={{ fontSize: 16, color: C.text }}>{selectedProject?.name ?? 'All projects'}</Text>
+          </Pressable>
+          {openProjects && (
+            <View style={{ marginTop: 8 }}>
+              <Pressable accessibilityRole="button" onPress={() => { setSelectedProjectId(ALL_PROJECTS); setSelectedId(ALL_SHOWS); setOpenProjects(false); setMessage(null); setError(null); }} style={{ paddingVertical: 8 }}>
+                <Text style={s.body}>All projects</Text>
+              </Pressable>
+              {projects.map((project) => (
+                <Pressable key={project.id} accessibilityRole="button" onPress={() => { setSelectedProjectId(project.id); setSelectedId(ALL_SHOWS); setOpenProjects(false); setMessage(null); setError(null); }} style={{ paddingVertical: 8 }}>
+                  <Text style={s.body}>{project.name}{project.archived ? ' (archived)' : ''}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </Card>
+      ) : null}
+      {!shows ? (error ? null : <Loading />) : !availableShows || availableShows.length === 0 || !viewExpenses || weGotPaid === null ? <Empty>No shows are available.</Empty> : (
         <Card title={showLabel}>
           <Text style={s.label}>Show</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={`Show ${showLabel}`} onPress={() => setOpenShows((open) => !open)} style={[s.input, { marginBottom: 8 }]}>
@@ -140,7 +187,7 @@ export function ProfitLossPanel() {
               <Pressable accessibilityRole="button" onPress={() => { setSelectedId(ALL_SHOWS); setOpenShows(false); setMessage(null); setError(null); }} style={{ paddingVertical: 8 }}>
                 <Text style={s.body}>All shows</Text>
               </Pressable>
-              {shows.map((show) => (
+              {availableShows.map((show) => (
                 <Pressable key={show.showId} accessibilityRole="button" onPress={() => { setSelectedId(show.showId); setOpenShows(false); setMessage(null); setError(null); }} style={{ paddingVertical: 8 }}>
                   <Text style={s.body}>{show.showName}</Text>
                 </Pressable>
@@ -166,6 +213,7 @@ export function ProfitLossPanel() {
           {selected && <Button title="Save" disabled={busy} busy={busy} onPress={() => void save()} />}
         </Card>
       )}
+      {selectedProject ? <ProjectExpenses project={selectedProject} /> : null}
       <Card title="Paid reimbursements" sub="Each payment is listed once. Draft, submitted, and approved-but-unpaid reports are not included. These payments are not added to the show category totals or net profit above.">
         {!paid ? <Loading /> : paid.length === 0 ? <Empty>No reimbursement has been paid.</Empty> : (
           <>
@@ -177,6 +225,32 @@ export function ProfitLossPanel() {
         )}
       </Card>
     </Screen>
+  );
+}
+
+function projectMoney(cents: number): string {
+  return `$${formatProjectCents(cents)}`;
+}
+
+function ProjectExpenses({ project }: { project: SalesProject }) {
+  const totalCents = projectExpenseTotalCents(project.expenses);
+  const allocations = allocateProjectExpenseCents(totalCents, project.shows.length);
+  return (
+    <Card title="Shared project expenses" sub="These expenses and allocations are not added to show category totals, avoiding double counting.">
+      {project.expenses.length === 0 ? <Empty>No shared project expenses.</Empty> : project.expenses.map((expense) => (
+        <AmountRow
+          key={expense.id}
+          label={`${expense.description} · ${PROJECT_EXPENSE_CATEGORIES.find(([category]) => category === expense.category)?.[1] ?? expense.category}`}
+          value={money(expense.amount)}
+        />
+      ))}
+      <AmountRow label="Total" value={projectMoney(totalCents)} strong />
+      {project.shows.length === 0 ? (
+        <Muted>Link a show to calculate the even per-show allocation.</Muted>
+      ) : project.shows.map((show, index) => (
+        <AmountRow key={show.id} label={`Even allocation · ${show.name}`} value={projectMoney(allocations[index])} />
+      ))}
+    </Card>
   );
 }
 

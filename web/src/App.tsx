@@ -22,6 +22,7 @@ import Notifications from './pages/Notifications';
 import Pay from './pages/Pay';
 import ProfitLoss from './pages/ProfitLoss';
 import People from './pages/People';
+import Projects from './pages/Projects';
 import Reports from './pages/Reports';
 import Teams from './pages/Teams';
 import TimeOffPage from './pages/TimeOff';
@@ -94,6 +95,7 @@ export default function App() {
           <Route path="deals" element={<Only roles={['admin', 'support', 'team_lead']}><Deals /></Only>} />
           <Route path="bookings" element={<Only roles={['admin', 'support']}><Bookings /></Only>} />
           <Route path="profit-loss" element={<Only roles={['admin']}><ProfitLoss /></Only>} />
+          <Route path="projects" element={<Only roles={['admin']}><Projects /></Only>} />
           <Route path="people" element={<Only roles={['admin']}><People /></Only>} />
           <Route path="teams" element={<Only roles={['admin']}><Teams /></Only>} />
           <Route path="activity" element={<Only roles={['admin']}><Activity /></Only>} />

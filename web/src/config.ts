@@ -1,6 +1,6 @@
 // App-wide settings. Change the name here (and in index.html, public/manifest.webmanifest).
 export const APP_NAME = 'CrewHub';
-export const APP_TAGLINE = 'Scheduling, travel, pay & time off';
+export const APP_TAGLINE = 'Sales tracker & crew ops';
 
 /** Full address of a page in this app, e.g. appUrl('set-password'). */
 export const appUrl = (path: string) => `${location.origin}${import.meta.env.BASE_URL}${path.replace(/^\//, '')}`;

@@ -30,10 +30,13 @@ export default function TabsLayout() {
 
   return (
     <Tabs screenOptions={{
-      headerStyle: { backgroundColor: C.navy },
-      headerTintColor: '#fff',
-      headerTitleStyle: { fontWeight: '700' },
+      headerStyle: { backgroundColor: C.card },
+      headerTintColor: C.text,
+      headerTitleStyle: { fontWeight: '700', color: C.text },
+      headerShadowVisible: true,
       tabBarActiveTintColor: C.accent,
+      tabBarInactiveTintColor: C.muted,
+      tabBarStyle: { backgroundColor: C.card, borderTopColor: C.line },
       sceneStyle: { backgroundColor: C.bg },
     }}>
       <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: HomeTabIcon, href: hidden }} />

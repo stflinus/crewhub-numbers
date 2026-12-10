@@ -38,9 +38,16 @@ import {
 import { addRep, draftFromDeal, reasonChoices, removeRep, replaceRep } from '../lib/deal-correction-form.ts';
 import { applyOfficeCorrectionsToSnapshot, type SavedReportSnapshot } from '../lib/report-snapshot.ts';
 
+const fixtureShowId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const otherShowId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const flShowId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const txShowId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const phoneShowId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
 const repRow = {
   deal_id: '11111111-1111-4111-8111-111111111111',
   booking_id: 'B-YES',
+  show_id: fixtureShowId,
   show_name: 'Fixture Show',
   show_code: 'YES',
   client_given_name: 'Jamie',
@@ -63,8 +70,44 @@ if (ready.status === 'ready') {
   assert.equal(ready.rows[0]?.assigneeNames, null);
   assert.equal(ready.rows[0]?.appointmentConfCxl, 'CXL');
   assert.equal(ready.rows[0]?.confirmedStatus, 'canceled');
+  assert.equal(ready.rows[0]?.showId, fixtureShowId);
   assert.equal(dealStatusLabel(ready.rows[0].confirmedStatus), 'Canceled');
 }
+assert.equal(interpretDeals([{ ...repRow, show_id: null }], 'ids').status, 'invalid');
+assert.equal(interpretDeals([{ ...repRow, show_id: 'not-a-uuid' }], 'ids').status, 'invalid');
+assert.equal(interpretDeals([{ ...repRow, show_id: '' }], 'ids').status, 'invalid');
+
+// Realistic my_deals RPC row shape (snake_case, basic columns, stable show_id).
+const myDealsRpcRow = {
+  deal_id: '11111111-1111-4111-8111-111111111111',
+  booking_id: 'B-OWN',
+  show_id: fixtureShowId,
+  show_name: 'Fixture Show',
+  show_code: 'YES',
+  client_given_name: 'Jamie',
+  client_family_name: 'Guest',
+  client_email: 'jamie.guest@example.com',
+  client_cell: '555-0100',
+  sale_price: '1200.00',
+  confirmed_status: 'canceled',
+  appointment_conf_cxl: 'CXL',
+  call_center_team: 'Phone West',
+  road_teams: 'North Road',
+  assignee_ids: 'FIX-ADA',
+  assignee_names: null,
+};
+const myDealsPayload = interpretDeals([myDealsRpcRow], 'ids');
+assert.equal(myDealsPayload.status, 'ready');
+if (myDealsPayload.status === 'ready') {
+  assert.equal(myDealsPayload.rows[0]?.showId, fixtureShowId);
+  assert.equal(myDealsPayload.rows[0]?.bookingId, 'B-OWN');
+  assert.equal(myDealsPayload.rows[0]?.location, null);
+  assert.equal(myDealsPayload.rows[0]?.roadTeamList, null);
+}
+assert.equal(
+  interpretDeals([{ ...myDealsRpcRow, show_id: undefined }], 'ids').status,
+  'invalid',
+);
 
 assert.equal(interpretDeals([{ ...repRow, assignee_names: 'FIX-ADA Ada Lane' }], 'ids').status, 'invalid');
 assert.equal(interpretDeals([repRow], 'names').status, 'invalid');
@@ -193,6 +236,7 @@ assert.equal(
 
 function returnedDeal(
   dealId: string,
+  showId: string,
   showName: string,
   bookingId: string,
   assigneeIds: string,
@@ -202,6 +246,7 @@ function returnedDeal(
   return {
     deal_id: dealId,
     booking_id: bookingId,
+    show_id: showId,
     show_name: showName,
     show_code: 'YES',
     client_given_name: '',
@@ -240,6 +285,7 @@ const returnedDeals = [
   ...Array.from({ length: 14 }, (_, index) =>
     returnedDeal(
       `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+      flShowId,
       'FL 11/18-11/19',
       `FL-${index + 1}`,
       '',
@@ -250,6 +296,7 @@ const returnedDeals = [
   ...Array.from({ length: 3 }, (_, index) =>
     returnedDeal(
       `22222222-2222-4222-8222-${String(index + 1).padStart(12, '0')}`,
+      txShowId,
       'TX 11/11-11/12',
       `TX-${index + 1}`,
       '',
@@ -259,6 +306,7 @@ const returnedDeals = [
   ),
   returnedDeal(
     '33333333-3333-4333-8333-333333333331',
+    phoneShowId,
     'Phone Test Show',
     'PHONE-VISIBLE',
     'TEST-REP',
@@ -267,6 +315,7 @@ const returnedDeals = [
   ),
   returnedDeal(
     '33333333-3333-4333-8333-333333333332',
+    phoneShowId,
     'Phone Test Show',
     'PHONE-HIDDEN',
     'PHONE-HIDDEN',
@@ -366,6 +415,7 @@ function sampleDeal(dealId: string, overrides: Partial<DealRow>): DealRow {
   return {
     dealId,
     bookingId: dealId,
+    showId: fixtureShowId,
     showName: 'Fixture Show',
     showCode: 'YES',
     clientGivenName: 'Jamie',
@@ -401,11 +451,13 @@ const northId = northTeam.team_id;
 const southId = southTeam.team_id;
 const filterRows = [
   sampleDeal('11111111-1111-4111-8111-111111111111', {
+    showId: fixtureShowId,
     showName: 'Fixture Show',
     callCenterTeam: 'Phone West',
     roadTeamList: [{ teamId: northId, teamName: 'North Road' }],
   }),
   sampleDeal('22222222-2222-4222-8222-222222222222', {
+    showId: otherShowId,
     showName: 'Other Show',
     callCenterTeam: '',
     roadTeams: 'North Road, South Road',
@@ -415,6 +467,7 @@ const filterRows = [
     ],
   }),
   sampleDeal('33333333-3333-4333-8333-333333333333', {
+    showId: fixtureShowId,
     showName: 'Fixture Show',
     callCenterTeam: 'Phone East',
     roadTeams: '',
@@ -478,6 +531,7 @@ assert.equal(choices.blankRoadTeam, true);
 assert.equal(JSON.stringify(choices).includes('Phone West'), false);
 assert.equal(JSON.stringify(choices).includes('Ada Lane'), false);
 const labeledOnly = sampleDeal('44444444-4444-4444-8444-444444444444', {
+  showId: flShowId,
   showName: 'FL 11/18-11/19',
   assigneeNames: 'Shane, Roger',
   assignees: [],
@@ -485,6 +539,7 @@ const labeledOnly = sampleDeal('44444444-4444-4444-8444-444444444444', {
 assert.deepEqual(dealFilterChoices([labeledOnly]).reps, []);
 const sharedRows = [
   sampleDeal('55555555-5555-4555-8555-555555555551', {
+    showId: flShowId,
     showName: 'FL 11/18-11/19',
     roadTeamList: [{ teamId: northId, teamName: 'North Road' }],
     assignees: [
@@ -493,6 +548,7 @@ const sharedRows = [
     ],
   }),
   sampleDeal('55555555-5555-4555-8555-555555555552', {
+    showId: txShowId,
     showName: 'TX 11/11-11/12',
     assignees: [{ employeeId: '', sourceName: 'Taylor' }],
   }),
@@ -836,6 +892,22 @@ assert.equal(roadTeamMigration.includes("set search_path = ''"), true);
 assert.equal(roadTeamMigration.includes('grant execute on function public.all_deals() to authenticated'), true);
 assert.equal(roadTeamMigration.includes('road_team_list'), true);
 assert.equal(roadTeamMigration.includes('as road_teams'), true);
+
+const myDealsMigration = fs.readFileSync(
+  new URL(
+    '../../../../supabase/migrations/20261210200000_my_deals_show_id_and_snapshot_release.sql',
+    import.meta.url,
+  ),
+  'utf8',
+);
+assert.equal(myDealsMigration.includes('drop function if exists public.my_deals()'), true);
+assert.equal(myDealsMigration.includes('show_id uuid'), true);
+assert.equal(myDealsMigration.includes('tour.show_id'), true);
+assert.equal(myDealsMigration.includes("deal_list('rep'::public.app_role, 'mine')"), true);
+assert.equal(myDealsMigration.includes('grant execute on function public.my_deals() to authenticated'), true);
+assert.equal(myDealsMigration.includes('security definer'), true);
+assert.equal(myDealsMigration.includes("set search_path to ''"), true);
+assert.equal(loadDealsSource.includes("'my-deals': 'my_deals'"), true);
 
 const potentialRow = {
   deal_id: '11111111-1111-4111-8111-111111111111',
@@ -1204,6 +1276,8 @@ assert.equal(webApp.includes("path=\"deals\""), true);
 assert.equal(webApp.includes("<Only roles={['admin', 'support', 'team_lead']}><Deals /></Only>"), true);
 assert.equal(webDeals.includes("allows(roles, 'directory.legal_names') ? 'names' : 'ids'"), true);
 assert.equal(webDealLoad.includes('interpretDeals(data, view, \'full\')'), true);
+assert.equal(webDeals.includes('projectShowIds.has(deal.showId)'), true);
+assert.equal(webDeals.includes('projectShowIds.has(deal.showName)'), false);
 assert.equal(dealList.includes('Import written deals'), true);
 assert.equal(webDeals.includes('setSelectedId(deal.dealId)'), true);
 assert.equal(webDeals.includes("deal.bookingId === '' ? 'No booking ID' : deal.bookingId"), true);

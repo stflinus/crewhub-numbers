@@ -1489,6 +1489,19 @@ assert.equal(webReport.includes('Not in this report'), false);
 assert.equal(webReport.includes('Data exceptions'), false);
 assert.equal(webReport.includes('Amount collected'), true);
 assert.equal(webReport.includes('logQuietError'), true);
+// Close-rate subtitle must describe written deals; calculation stays deals ÷ tours.
+assert.equal(webReport.includes('written deals / {tourTotal} tours'), true);
+assert.equal(webReport.includes('paid / {tourTotal} tours'), false);
+assert.equal(webReport.includes("ratioLabel(group.deals, group.tours"), true);
+// Report shortcuts must reuse the same role gates as Layout/App.
+assert.equal(webReport.includes("to: '/profit-loss'"), true);
+assert.equal(webReport.includes("roles: ['admin']"), true);
+assert.equal(webReport.includes("to: '/deals'"), true);
+assert.equal(webReport.includes("roles: ['admin', 'support', 'team_lead']"), true);
+assert.equal(webReport.includes("to: '/bookings'"), true);
+assert.equal(webReport.includes("roles: ['admin', 'support']"), true);
+assert.equal(webReport.includes('REPORT_SHORTCUTS.filter'), true);
+assert.equal(webReport.includes('hasRole(me, role)'), true);
 assert.equal(reportUi.includes('Canceled deals'), true);
 assert.equal(reportUi.includes('Pending deals'), false);
 assert.equal(reportUi.includes('YES tour reasons'), true);

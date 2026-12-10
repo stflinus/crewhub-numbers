@@ -14,6 +14,7 @@ import { createDealNote, loadAllDeals, loadDealNotes, loadTeamDeals, updateDealS
 import { allows } from '../lib/permissions';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { loadSalesProjects } from '../lib/load-projects';
 import { setDealOfficeFinance } from '../lib/set-deal-office-finance';
 import { pacCentsFromDeeds } from '../../../app/src/numbers/lib/deal-office-finance';
 import { formatCents } from '../../../app/src/numbers/lib/show-report';
@@ -47,6 +48,7 @@ import { paymentConfirmationText, type PaymentConfirmation } from '../../../app/
 import { filterDirectoryRows, type DirectoryRow } from '../../../app/src/numbers/lib/parse-employee-directory';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../../../app/src/numbers/lib/parse-deals';
 import type { DealNote } from '../../../app/src/numbers/lib/parse-deal-notes';
+import type { SalesProject } from '../../../app/src/numbers/lib/parse-projects';
 import { isRepName, repDisplayName, repNameKey } from '../../../app/src/numbers/lib/show-report';
 
 const statuses: readonly DealStatus[] = ['paid_in_full', 'canceled'];
@@ -111,6 +113,9 @@ export default function Deals() {
   const dealView = allows(roles, 'directory.legal_names') ? 'names' : 'ids';
   const [state, setState] = useState<DealState>({ status: 'loading' });
   const [query, setQuery] = useState('');
+  const [projects, setProjects] = useState<SalesProject[]>([]);
+  const [projectId, setProjectId] = useState('all');
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [show, setShow] = useState<DealFilterChoice>({ kind: 'all' });
   const [roadTeamId, setRoadTeamId] = useState<DealFilterChoice>({ kind: 'all' });
   const [repKey, setRepKey] = useState('all');
@@ -136,6 +141,15 @@ export default function Deals() {
       setState({ status: 'ready', rows: result.rows });
       setConfirmations(payments.state === 'ready' ? payments.rows : []);
     });
+    void loadSalesProjects(true)
+      .then((next) => {
+        if (!cancelled) setProjects(next);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setProjectError(caught instanceof Error ? caught.message : 'Projects could not be loaded.');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -144,8 +158,28 @@ export default function Deals() {
   const rows = state.status === 'ready' ? state.rows : [];
   const choices = useMemo(() => dealFilterChoices(rows), [rows]);
   const reps = useMemo(() => repChoices(rows), [rows]);
+  const selectedProject = projects.find((project) => project.id === projectId) ?? null;
+  const projectShowIds = useMemo(
+    () => selectedProject ? new Set(selectedProject.showIds) : null,
+    [selectedProject],
+  );
+  const projectScopedRows = useMemo(
+    () => (projectShowIds ? rows.filter((deal) => projectShowIds.has(deal.showId)) : rows),
+    [rows, projectShowIds],
+  );
+  const showChoices = useMemo(
+    () => dealFilterChoices(projectScopedRows).shows,
+    [projectScopedRows],
+  );
+
+  useEffect(() => {
+    if (show.kind === 'value' && !showChoices.includes(show.value)) {
+      setShow({ kind: 'all' });
+    }
+  }, [showChoices, show]);
+
   const matched = useMemo(() => {
-    const narrowed = matchingDeals(rows, { ...clearedDealFilters, show, roadTeamId });
+    const narrowed = matchingDeals(projectScopedRows, { ...clearedDealFilters, show, roadTeamId });
     const needle = query.trim().toLocaleLowerCase('en-US');
     return narrowed.filter((deal) => {
       if (officeStatus !== 'all' && deal.confirmedStatus !== officeStatus) return false;
@@ -154,7 +188,7 @@ export default function Deals() {
       }
       return needle === '' || searchText(deal).includes(needle);
     });
-  }, [rows, show, roadTeamId, officeStatus, repKey, query]);
+  }, [projectScopedRows, show, roadTeamId, officeStatus, repKey, query]);
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
 
   function reloadDeals() {
@@ -190,6 +224,7 @@ export default function Deals() {
   return (
     <>
       <PageHeader title="Deals" />
+      {projectError ? <p className="form-error" role="alert">{projectError}</p> : null}
       <Card>
         <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
           <Field label="Search">
@@ -201,6 +236,20 @@ export default function Deals() {
               onChange={(event) => setQuery(event.target.value)}
             />
           </Field>
+          <Field label="Project">
+            <select
+              aria-label="Project"
+              value={projectId}
+              onChange={(event) => setProjectId(event.target.value)}
+            >
+              <option value="all">All projects</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}{project.archived ? ' (archived)' : ''}
+                </option>
+              ))}
+            </select>
+          </Field>
           <Field label="Show">
             <select
               aria-label="Show"
@@ -208,7 +257,7 @@ export default function Deals() {
               onChange={(event) => setShow(event.target.value === 'all' ? { kind: 'all' } : { kind: 'value', value: event.target.value })}
             >
               <option value="all">All shows</option>
-              {choices.shows.map((name) => (
+              {showChoices.map((name) => (
                 <option key={name} value={name}>{name}</option>
               ))}
             </select>
