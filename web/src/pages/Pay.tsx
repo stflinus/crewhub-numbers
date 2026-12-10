@@ -1,5 +1,6 @@
 import { subDays } from 'date-fns';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
 import { Card, ConfirmButton, Empty, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { PAY_RECENT_DAYS } from '../config';
 import { isAdmin, useAuth } from '../lib/auth';
@@ -69,6 +70,7 @@ export default function Pay() {
       <PageHeader title="Pay" sub={showOlder ? 'All paystubs and Deals Paid sheets' : `Paystubs and Deals Paid sheets from the last ${PAY_RECENT_DAYS} days`}
         actions={<>
           <label className="check"><input type="checkbox" checked={showOlder} onChange={(e) => setShowOlder(e.target.checked)} /> Show older</label>
+          {admin && <Link className="btn btn-ghost" to="/invoices">Commission invoices</Link>}
           {admin && <button className="btn btn-primary" onClick={() => setUpload('paystub')}>Upload paystubs</button>}
           {admin && <button className="btn btn-ghost" onClick={() => setUpload('deals_paid')}>Upload Deals Paid</button>}
         </>} />

@@ -87,6 +87,7 @@ const REPORT_SHORTCUTS: { to: string; label: string; roles?: Role[] }[] = [
   { to: '/projects', label: 'Projects', roles: ['admin'] },
   { to: '/deals', label: 'Project Deals', roles: ['admin', 'support', 'team_lead'] },
   { to: '/bookings', label: 'Bookings', roles: ['admin', 'support'] },
+  { to: '/invoices', label: 'Invoices', roles: ['admin'] },
   { to: '/pay', label: 'Commission / Pay' },
 ];
 

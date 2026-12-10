@@ -19,6 +19,7 @@ import Errors from './pages/Errors';
 import HelpDesk, { TicketDetail } from './pages/HelpDesk';
 import Login, { ForgotPassword, SetPassword } from './pages/Login';
 import Notifications from './pages/Notifications';
+import Invoices from './pages/Invoices';
 import Pay from './pages/Pay';
 import ProfitLoss from './pages/ProfitLoss';
 import People from './pages/People';
@@ -87,6 +88,7 @@ export default function App() {
           <Route path="travel" element={<Only roles={['admin', 'travel_manager', 'team_lead', 'rep']}><Travel /></Only>} />
           <Route path="travel/:id" element={<Only roles={['admin', 'travel_manager', 'team_lead', 'rep']}><TripDetail /></Only>} />
           <Route path="pay" element={<Pay />} />
+          <Route path="invoices" element={<Only roles={['admin']}><Invoices /></Only>} />
           <Route path="expenses" element={<Expenses />} />
           <Route path="time-off" element={<TimeOffPage />} />
           <Route path="help-desk" element={<HelpDesk />} />
