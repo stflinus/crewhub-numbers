@@ -9,6 +9,7 @@ export type BookingRow = {
   rep: string;
   manifest: string;
   spreadsheetId: string;
+  sheetId: number | null;
   eventName: string;
   state: string;
   city: string;
@@ -45,6 +46,7 @@ export const BOOKING_COLUMNS = [
   'rep',
   'manifest',
   'spreadsheet_id',
+  'sheet_id',
   'event_name',
   'state',
   'city',
@@ -103,12 +105,14 @@ export function parseBookingRows(data: unknown): BookingRow[] | null {
       return null;
     }
     const sourceRow = Number(raw.source_row);
+    const sheetRaw = Number(raw.sheet_id);
     rows.push({
       rowId,
       bookingId: text(raw.booking_id),
       rep: text(raw.rep),
       manifest: text(raw.manifest),
       spreadsheetId: text(raw.spreadsheet_id),
+      sheetId: Number.isSafeInteger(sheetRaw) ? sheetRaw : null,
       eventName: text(raw.event_name),
       state: text(raw.state),
       city: text(raw.city),

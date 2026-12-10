@@ -16,13 +16,38 @@ import {
   matchingBookings,
   windowStart,
   type BookingFilters,
-  type BookingRow,
 } from '../lib/bookings';
+import {
+  draftFromManagedBooking,
+  emptyConvertDraft,
+  emptyManualBookingDraft,
+  mergeBookingRows,
+  seminarChoicesFromBookings,
+  validateConvertToDealDraft,
+  validateManualBookingDraft,
+  type ConvertToDealDraft,
+  type ManagedBookingRow,
+  type ManualBookingDraft,
+} from '../lib/booking-management';
+import { TOUR_SHOW_CODES } from '../lib/deal-corrections';
+import { addRep, directoryLabel, MAX_CORRECTION_REPS, removeRep } from '../lib/deal-correction-form';
 import { loadBookings } from '../lib/load-bookings';
+import {
+  claimManifestBooking,
+  convertTourToWrittenDeal,
+  loadManagedBookings,
+  saveManualBooking,
+} from '../lib/load-booking-management';
+import { loadEmployeeDirectory } from '../lib/employee-directory';
+import { useEmployeeSession } from '../lib/employee-session';
+import { setDealStatus } from '../lib/set-deal-status';
+import { dealStatusLabel, type DealStatus } from '../lib/parse-deals';
+import type { DirectoryRow } from '../lib/parse-employee-directory';
+import { Button, Muted } from '../../components/ui';
 
 type BookingState =
   | { status: 'loading' }
-  | { status: 'ready'; rows: BookingRow[] }
+  | { status: 'ready'; rows: ManagedBookingRow[] }
   | { status: 'error'; message: string };
 
 function Choice({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
@@ -46,9 +71,63 @@ function line(label: string, value: string) {
   );
 }
 
-function BookingBlock({ row, open, onToggle }: { row: BookingRow; open: boolean; onToggle: () => void }) {
+async function loadMerged(windowStartDate: string | null): Promise<BookingState> {
+  const [sheet, managed] = await Promise.all([loadBookings(windowStartDate), loadManagedBookings(windowStartDate)]);
+  if (sheet.state === 'error' && managed.state === 'error') {
+    return {
+      status: 'error',
+      message:
+        sheet.kind === 'network' || managed.kind === 'network'
+          ? 'Could not load bookings. Check your connection and try again.'
+          : 'The bookings could not be shown.',
+    };
+  }
+  return {
+    status: 'ready',
+    rows: mergeBookingRows(
+      sheet.state === 'ready' ? sheet.rows : [],
+      managed.state === 'ready' ? managed.rows : [],
+    ),
+  };
+}
+
+function BookingBlock({
+  row,
+  open,
+  canEdit,
+  directory,
+  seminars,
+  onToggle,
+  onChanged,
+}: {
+  row: ManagedBookingRow;
+  open: boolean;
+  canEdit: boolean;
+  directory: readonly DirectoryRow[];
+  seminars: ReturnType<typeof seminarChoicesFromBookings>;
+  onToggle: () => void;
+  onChanged: () => Promise<void>;
+}) {
   const status = bookingStatus(row);
   const statusText = status === 'showed' ? row.showCode.toUpperCase() : bookingStatusLabel(status);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [draft, setDraft] = useState<ManualBookingDraft>(emptyManualBookingDraft);
+  const [convertDraft, setConvertDraft] = useState<ConvertToDealDraft>(emptyConvertDraft);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await action();
+      await onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Pressable accessibilityRole="button" onPress={onToggle} style={styles.booking}>
       <View style={styles.bookingHead}>
@@ -59,6 +138,15 @@ function BookingBlock({ row, open, onToggle }: { row: BookingRow; open: boolean;
       </View>
       <Text style={styles.detail}>
         {[row.bookingId || 'No ID', row.session, row.appointmentTime].filter((part) => part !== '').join(' · ')}
+      </Text>
+      <Text style={styles.detail}>
+        {row.dealStatus
+          ? `Deal · ${dealStatusLabel(row.dealStatus)}`
+          : row.tourId
+            ? row.manualRecord
+              ? 'Tour · manual'
+              : 'Tour'
+            : 'Sheet appointment'}
       </Text>
       {open ? (
         <View>
@@ -75,46 +163,205 @@ function BookingBlock({ row, open, onToggle }: { row: BookingRow; open: boolean;
           {line('Amount', row.amount)}
           {line('POP/NQ reason', row.popNqReason)}
           {line('Notes', row.notes)}
+          {message ? <Text style={styles.message}>{message}</Text> : null}
+          {canEdit && !row.tourId ? (
+            <Button
+              title="Manage booking"
+              disabled={busy}
+              onPress={() => void run(async () => {
+                const result = await claimManifestBooking(row.rowId);
+                if (result.state !== 'ready') {
+                  setMessage(result.message);
+                  return;
+                }
+                setMessage('Booking claimed. Sync will preserve it.');
+              })}
+            />
+          ) : null}
+          {canEdit && row.tourId && !row.dealId && !editing && !converting ? (
+            <View style={styles.actions}>
+              <Button
+                title="Edit"
+                disabled={busy}
+                onPress={() => {
+                  setDraft(draftFromManagedBooking(row));
+                  setEditing(true);
+                }}
+              />
+              <Button
+                title="Convert to written deal"
+                disabled={busy}
+                onPress={() => {
+                  setConvertDraft(emptyConvertDraft());
+                  setConverting(true);
+                }}
+              />
+            </View>
+          ) : null}
+          {canEdit && row.dealId ? (
+            <View style={styles.actions}>
+              <Muted>Sale and rep edits use Deals correction and approval.</Muted>
+              {row.dealStatus !== 'paid_in_full' ? (
+                <Button
+                  title="Mark Paid in Full"
+                  disabled={busy}
+                  onPress={() => void run(async () => {
+                    const result = await setDealStatus(row.dealId!, 'paid_in_full' satisfies DealStatus);
+                    setMessage(result.state === 'ready' ? 'Deal set to Paid in Full.' : 'Deal status could not be updated.');
+                  })}
+                />
+              ) : (
+                <Button
+                  title="Mark Canceled"
+                  disabled={busy}
+                  onPress={() => void run(async () => {
+                    const result = await setDealStatus(row.dealId!, 'canceled');
+                    setMessage(result.state === 'ready' ? 'Deal set to Canceled.' : 'Deal status could not be updated.');
+                  })}
+                />
+              )}
+            </View>
+          ) : null}
+          {editing ? (
+            <View style={styles.form}>
+              <Text style={styles.formTitle}>Edit booking</Text>
+              <TextInput style={styles.input} value={draft.bookingId} onChangeText={(bookingId) => setDraft((current) => ({ ...current, bookingId }))} placeholder="Booking ID" />
+              <TextInput style={styles.input} value={draft.firstName} onChangeText={(firstName) => setDraft((current) => ({ ...current, firstName }))} placeholder="First name" />
+              <TextInput style={styles.input} value={draft.lastName} onChangeText={(lastName) => setDraft((current) => ({ ...current, lastName }))} placeholder="Last name" />
+              <TextInput style={styles.input} value={draft.cell} onChangeText={(cell) => setDraft((current) => ({ ...current, cell }))} placeholder="Cell" />
+              <TextInput style={styles.input} value={draft.confCxl} onChangeText={(confCxl) => setDraft((current) => ({ ...current, confCxl }))} placeholder="Conf/Cxl" />
+              <TextInput style={styles.input} value={draft.notes} onChangeText={(notes) => setDraft((current) => ({ ...current, notes }))} placeholder="Notes" />
+              <View style={styles.actions}>
+                <Button
+                  title="Save"
+                  disabled={busy}
+                  onPress={() => void run(async () => {
+                    const invalid = validateManualBookingDraft(draft);
+                    if (invalid) {
+                      setMessage(invalid);
+                      return;
+                    }
+                    const result = await saveManualBooking(draft);
+                    if (result.state !== 'ready') {
+                      setMessage(result.message);
+                      return;
+                    }
+                    setEditing(false);
+                    setMessage('Booking updated.');
+                  })}
+                />
+                <Button title="Cancel" disabled={busy} onPress={() => setEditing(false)} />
+              </View>
+              {seminars.length === 0 ? <Muted>No seminars loaded for seminar changes.</Muted> : null}
+            </View>
+          ) : null}
+          {converting && row.tourId ? (
+            <View style={styles.form}>
+              <Text style={styles.formTitle}>Convert to written deal (Canceled)</Text>
+              <View style={styles.row}>
+                {TOUR_SHOW_CODES.map((code) => (
+                  <Choice
+                    key={code}
+                    label={code}
+                    on={convertDraft.showCode === code}
+                    onPress={() => setConvertDraft((current) => ({ ...current, showCode: code }))}
+                  />
+                ))}
+              </View>
+              <TextInput
+                style={styles.input}
+                value={convertDraft.salePrice}
+                onChangeText={(salePrice) => setConvertDraft((current) => ({ ...current, salePrice }))}
+                placeholder="Sale price"
+                keyboardType="decimal-pad"
+              />
+              {convertDraft.representativeIds.map((repId) => (
+                <View key={repId} style={styles.actions}>
+                  <Text style={styles.detail}>{directoryLabel(directory.find((row) => row.employeeId === repId) ?? { employeeId: repId, givenName: null, familyName: null }, 'ids')}</Text>
+                  <Button title="Remove" onPress={() => setConvertDraft((current) => ({ ...current, representativeIds: removeRep(current.representativeIds, repId) }))} />
+                </View>
+              ))}
+              {convertDraft.representativeIds.length < MAX_CORRECTION_REPS ? (
+                <View style={styles.row}>
+                  {directory.slice(0, 12).map((person) => (
+                    <Choice
+                      key={person.employeeId}
+                      label={directoryLabel(person, 'ids')}
+                      on={convertDraft.representativeIds.includes(person.employeeId)}
+                      onPress={() => setConvertDraft((current) => ({
+                        ...current,
+                        representativeIds: addRep(current.representativeIds, person.employeeId),
+                      }))}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              <View style={styles.actions}>
+                <Button
+                  title="Create as Canceled"
+                  disabled={busy}
+                  onPress={() => void run(async () => {
+                    const invalid = validateConvertToDealDraft(convertDraft);
+                    if (invalid) {
+                      setMessage(invalid);
+                      return;
+                    }
+                    const result = await convertTourToWrittenDeal(row.tourId!, convertDraft);
+                    if (result.state !== 'ready') {
+                      setMessage(result.message);
+                      return;
+                    }
+                    setConverting(false);
+                    setMessage('Written deal created as Canceled.');
+                  })}
+                />
+                <Button title="Cancel" disabled={busy} onPress={() => setConverting(false)} />
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </Pressable>
   );
 }
 
-function stateFrom(result: Awaited<ReturnType<typeof loadBookings>>): BookingState {
-  if (result.state === 'error') {
-    return {
-      status: 'error',
-      message:
-        result.kind === 'network'
-          ? 'Could not load bookings. Check your connection and try again.'
-          : 'The bookings could not be shown.',
-    };
-  }
-  return { status: 'ready', rows: result.rows };
-}
-
 export function BookingList() {
+  const session = useEmployeeSession();
+  const canEdit = session.roles.includes('admin') || session.roles.includes('support');
   const [filters, setFilters] = useState<BookingFilters>(clearedBookingFilters);
   const [state, setState] = useState<BookingState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [createDraft, setCreateDraft] = useState<ManualBookingDraft>(emptyManualBookingDraft);
+  const [createMessage, setCreateMessage] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<DirectoryRow[]>([]);
   const today = centralToday();
 
   useEffect(() => {
     let cancelled = false;
-    void loadBookings(windowStart(filters.window, centralToday())).then((result) => {
-      if (!cancelled) {
-        setState(stateFrom(result));
-      }
+    void loadMerged(windowStart(filters.window, centralToday())).then((result) => {
+      if (!cancelled) setState(result);
     });
     return () => {
       cancelled = true;
     };
   }, [filters.window]);
 
+  useEffect(() => {
+    if (!canEdit) return;
+    let cancelled = false;
+    void loadEmployeeDirectory('ids').then((result) => {
+      if (!cancelled && result.state === 'ready') setDirectory(result.rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit]);
+
   const rows = useMemo(() => (state.status === 'ready' ? state.rows : []), [state]);
   const choices = useMemo(() => bookingChoices(rows), [rows]);
+  const seminars = useMemo(() => seminarChoicesFromBookings(rows), [rows]);
   const matched = useMemo(() => matchingBookings(rows, filters, today), [rows, filters, today]);
   const summary = useMemo(() => bookingSummary(matched), [matched]);
   const groups = useMemo(() => groupByEvent(matched), [matched]);
@@ -128,7 +375,7 @@ export function BookingList() {
 
   async function refresh() {
     setRefreshing(true);
-    setState(stateFrom(await loadBookings(windowStart(filters.window, centralToday()))));
+    setState(await loadMerged(windowStart(filters.window, centralToday())));
     setRefreshing(false);
   }
 
@@ -138,6 +385,61 @@ export function BookingList() {
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
     >
+      <Muted>Bookings and tours share the deals model. New written deals start Canceled.</Muted>
+      {canEdit ? (
+        <Button
+          title={creating ? 'Close new booking' : 'New booking'}
+          onPress={() => {
+            setCreating((current) => !current);
+            setCreateDraft(emptyManualBookingDraft());
+            setCreateMessage(null);
+          }}
+        />
+      ) : null}
+      {creating ? (
+        <View style={styles.form}>
+          <Text style={styles.formTitle}>New booking</Text>
+          <View style={styles.row}>
+            {seminars.map((item) => (
+              <Choice
+                key={`${item.spreadsheetId}:${item.sheetId}`}
+                label={item.eventName}
+                on={createDraft.spreadsheetId === item.spreadsheetId && createDraft.sheetId === String(item.sheetId)}
+                onPress={() => setCreateDraft((current) => ({
+                  ...current,
+                  spreadsheetId: item.spreadsheetId,
+                  sheetId: String(item.sheetId),
+                  eventName: item.eventName,
+                  showId: item.showId,
+                }))}
+              />
+            ))}
+          </View>
+          <TextInput style={styles.input} value={createDraft.bookingId} onChangeText={(bookingId) => setCreateDraft((current) => ({ ...current, bookingId }))} placeholder="Booking ID" />
+          <TextInput style={styles.input} value={createDraft.firstName} onChangeText={(firstName) => setCreateDraft((current) => ({ ...current, firstName }))} placeholder="First name" />
+          <TextInput style={styles.input} value={createDraft.lastName} onChangeText={(lastName) => setCreateDraft((current) => ({ ...current, lastName }))} placeholder="Last name" />
+          <TextInput style={styles.input} value={createDraft.cell} onChangeText={(cell) => setCreateDraft((current) => ({ ...current, cell }))} placeholder="Cell" />
+          <TextInput style={styles.input} value={createDraft.confCxl} onChangeText={(confCxl) => setCreateDraft((current) => ({ ...current, confCxl }))} placeholder="Conf/Cxl" />
+          {createMessage ? <Text style={styles.message}>{createMessage}</Text> : null}
+          <Button
+            title="Save booking"
+            onPress={() => void (async () => {
+              const invalid = validateManualBookingDraft(createDraft);
+              if (invalid) {
+                setCreateMessage(invalid);
+                return;
+              }
+              const result = await saveManualBooking(createDraft);
+              if (result.state !== 'ready') {
+                setCreateMessage(result.message);
+                return;
+              }
+              setCreating(false);
+              await refresh();
+            })()}
+          />
+        </View>
+      ) : null}
       <TextInput
         accessibilityLabel="Search bookings"
         autoCapitalize="none"
@@ -192,9 +494,13 @@ export function BookingList() {
               {group.rows.map((row) => (
                 <BookingBlock
                   key={row.rowId}
-                  row={row}
+                  row={row as ManagedBookingRow}
                   open={openId === row.rowId}
+                  canEdit={canEdit}
+                  directory={directory}
+                  seminars={seminars}
                   onToggle={() => setOpenId((current) => (current === row.rowId ? null : row.rowId))}
+                  onChanged={refresh}
                 />
               ))}
             </View>
@@ -209,14 +515,11 @@ const styles = StyleSheet.create({
   list: {
     padding: 24,
   },
-  note: {
-    fontSize: 15,
-    marginBottom: 12,
-  },
   search: {
     borderWidth: 1,
     fontSize: 16,
     marginBottom: 12,
+    marginTop: 12,
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
@@ -225,6 +528,27 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 10,
+  },
+  actions: {
+    gap: 8,
+    marginTop: 8,
+  },
+  form: {
+    borderColor: '#ddd',
+    borderWidth: 1,
+    gap: 8,
+    marginTop: 12,
+    padding: 12,
+  },
+  formTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  input: {
+    borderWidth: 1,
+    fontSize: 16,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   choice: {
     borderColor: '#999',
