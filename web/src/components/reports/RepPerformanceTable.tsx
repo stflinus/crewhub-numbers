@@ -8,6 +8,7 @@ import {
   reduceRational,
   UNAVAILABLE_VALUE,
 } from '../../../../app/src/numbers/lib/show-report';
+import { downloadTextFile, toCsv } from '../../../../app/src/numbers/lib/financial-export';
 
 function closeLabel(part: RepCredit['deals'], whole: RepCredit['tours']): string {
   if (whole.n === 0) return UNAVAILABLE_VALUE;
@@ -44,10 +45,46 @@ export default function RepPerformanceTable({
 
   const sorted = [...reps].sort((a, b) => rateNumber(b.deals, b.tours) - rateNumber(a.deals, a.tours));
 
+  function exportCsv() {
+    const headers = [
+      'Name', 'Total Tours', 'Sold', 'CXL', 'CXL%', 'YES%', 'POP%', 'NQ%', 'Close%', 'Avg/Sale',
+      'YES Close%', 'YES Deals', 'POP Close%', 'POP Deals', 'Collected', 'Avg Paid/YES', 'Avg Paid/All',
+    ];
+    const rows = sorted.map((rep) => {
+      const paidAvgYes = rep.yesTours.n === 0 ? null : reduceRational(rep.paidSales.n, rep.yesTours.n);
+      const paidAvgAll = rep.tours.n === 0 ? null : reduceRational(rep.paidSales.n, rep.tours.n);
+      const avgSale = averageWrittenSale(rep);
+      return [
+        rep.name,
+        formatRational(rep.tours),
+        formatRational(rep.paidDeals),
+        formatRational(rep.canceledDeals),
+        officeStatus === 'ready' ? (cancellationPercentage(rep) ?? '0.0%') : UNAVAILABLE_VALUE,
+        pctOfTours(rep.yesTours, rep.tours),
+        pctOfTours(rep.popTours, rep.tours),
+        pctOfTours(rep.nqTours, rep.tours),
+        closeLabel(rep.deals, rep.tours),
+        avgSale ? formatRationalCents(avgSale) : '',
+        closeLabel(rep.yesDeals, rep.yesTours),
+        formatRational(rep.yesDeals),
+        closeLabel(rep.popDeals, rep.popTours),
+        formatRational(rep.popDeals),
+        officeStatus === 'ready' ? formatRationalCents(rep.paidSales) : UNAVAILABLE_VALUE,
+        officeStatus === 'ready' && paidAvgYes ? formatRationalCents(paidAvgYes) : '',
+        officeStatus === 'ready' && paidAvgAll ? formatRationalCents(paidAvgAll) : '',
+      ];
+    });
+    downloadTextFile(`${title.toLowerCase().replace(/\s+/g, '_')}.csv`, toCsv(headers, rows));
+  }
+
   return (
     <section className="card perf-card">
       <header className="card-head">
         <h2>{title}</h2>
+        <div className="actions print-hide">
+          <button className="btn btn-ghost btn-sm" type="button" onClick={exportCsv}>Export CSV</button>
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => window.print()}>Print</button>
+        </div>
       </header>
       <div className="card-body flush">
         <div className="table-wrap">

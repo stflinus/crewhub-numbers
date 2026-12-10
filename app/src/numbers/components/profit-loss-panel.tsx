@@ -23,6 +23,14 @@ import {
   type ShowExpenseCategory,
   type ShowProfitLoss,
 } from '../lib/parse-profit-loss';
+import {
+  FINANCIAL_RULE_CONFLICTS,
+  FINANCIAL_UNAVAILABLE,
+  buildCombinedSeminarFinancials,
+  buildProjectFinancialSummary,
+  formatMarginBps,
+  formatMoneyCents,
+} from '../lib/financial-report';
 
 const ALL_SHOWS = 'all';
 const ALL_PROJECTS = 'all';
@@ -147,12 +155,18 @@ export function ProfitLossPanel() {
   const profit = weGotPaid && viewExpenses ? showProfitLoss(weGotPaid, viewExpenses) : null;
   const missing = viewExpenses ? missingExpenseCategories(viewExpenses) : [];
   const showLabel = selected?.showName ?? (selectedProject ? `${selectedProject.name} — all shows` : 'All shows');
+  const projectSummary = selectedProject && shows
+    ? buildProjectFinancialSummary(selectedProject, shows.filter((show) => selectedProject.showIds.includes(show.showId)), [])
+    : null;
+  const seminarRows = availableShows
+    ? buildCombinedSeminarFinancials(availableShows, selectedProject ? [selectedProject] : projects)
+    : [];
 
   return (
     <Screen onRefresh={load}>
       <View>
         <Text style={s.h1}>P&L</Text>
-        <Muted>We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered.</Muted>
+        <Muted>We Got Paid counts each Paid in Full booking once, on the original seminar, even when payment is confirmed later. Written sales are not added. Expenses stay on the show where they are entered. Shared project allocations are added once in project/seminar confirmed net and are not written into show categories.</Muted>
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}
@@ -213,7 +227,48 @@ export function ProfitLossPanel() {
           {selected && <Button title="Save" disabled={busy} busy={busy} onPress={() => void save()} />}
         </Card>
       )}
+      {projectSummary ? (
+        <Card title={`Project P&L · ${projectSummary.projectName}`} sub="We Got Paid stays PIF contracts. Collected is office-entered only. Shared allocations reconcile exactly. Provisional fees require verified payment info on web P&L.">
+          <AmountRow label="We Got Paid (PIF contracts)" value={formatMoneyCents(projectSummary.weGotPaidCents)} />
+          <AmountRow label="Collected (office-entered)" value={formatMoneyCents(projectSummary.collectedCents)} />
+          <AmountRow label="Entered show expenses" value={formatMoneyCents(projectSummary.showExpenseCents)} />
+          <AmountRow label="Shared project expenses" value={formatMoneyCents(projectSummary.sharedProjectCents)} />
+          <AmountRow label="Confirmed expenses" value={formatMoneyCents(projectSummary.confirmedExpenseCents)} strong />
+          <AmountRow label="Confirmed net (PIF)" value={formatMoneyCents(projectSummary.confirmedNetCents)} strong negative={(projectSummary.confirmedNetCents ?? 0) < 0} />
+          <AmountRow label="Collected net" value={formatMoneyCents(projectSummary.collectedNetCents)} strong negative={(projectSummary.collectedNetCents ?? 0) < 0} />
+          <AmountRow label="Margin on collected" value={formatMarginBps(projectSummary.marginBps)} />
+          {projectSummary.seminars.map((seminar) => (
+            <AmountRow
+              key={seminar.showId}
+              label={`${seminar.showName} · collected ${formatMoneyCents(seminar.collectedCents)}`}
+              value={formatMoneyCents(seminar.collectedNetCents)}
+            />
+          ))}
+          <Muted>
+            Provisional fees: {projectSummary.derivedFees.status === 'unavailable'
+              ? FINANCIAL_UNAVAILABLE
+              : formatMoneyCents(projectSummary.derivedFees.totalCents)}
+          </Muted>
+        </Card>
+      ) : null}
+      {!selectedProject && seminarRows.length > 0 ? (
+        <Card title="Seminar profitability" sub="Includes even shared project allocations without altering show-entered categories. Collected is office-entered only.">
+          {seminarRows.map((seminar) => (
+            <AmountRow
+              key={seminar.showId}
+              label={seminar.showName}
+              value={formatMoneyCents(seminar.collectedNetCents)}
+              negative={(seminar.collectedNetCents ?? 0) < 0}
+            />
+          ))}
+        </Card>
+      ) : null}
       {selectedProject ? <ProjectExpenses project={selectedProject} /> : null}
+      <Card title="Rule conflicts for review" sub="Flagged instead of inventing CrewHub rates.">
+        {FINANCIAL_RULE_CONFLICTS.map((conflict) => (
+          <Muted key={conflict.id}>{conflict.id}: {conflict.summary}</Muted>
+        ))}
+      </Card>
       <Card title="Paid reimbursements" sub="Each payment is listed once. Draft, submitted, and approved-but-unpaid reports are not included. These payments are not added to the show category totals or net profit above.">
         {!paid ? <Loading /> : paid.length === 0 ? <Empty>No reimbursement has been paid.</Empty> : (
           <>
@@ -236,7 +291,7 @@ function ProjectExpenses({ project }: { project: SalesProject }) {
   const totalCents = projectExpenseTotalCents(project.expenses);
   const allocations = allocateProjectExpenseCents(totalCents, project.shows.length);
   return (
-    <Card title="Shared project expenses" sub="These expenses and allocations are not added to show category totals, avoiding double counting.">
+    <Card title="Shared project expenses" sub="Included once in project/seminar confirmed net. Not written into show category fields.">
       {project.expenses.length === 0 ? <Empty>No shared project expenses.</Empty> : project.expenses.map((expense) => (
         <AmountRow
           key={expense.id}

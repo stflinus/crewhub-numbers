@@ -7,13 +7,20 @@ import { Card, Field, Spinner, Tabs } from '../components/ui';
 import { hasRole, useAuth } from '../lib/auth';
 import { logQuietError } from '../lib/errors';
 import { loadActiveDealOfficeCorrections } from '../lib/load-deal-corrections';
+import { loadAllDeals } from '../lib/load-deals';
 import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { loadShowProfitLoss } from '../lib/load-profit-loss';
 import { loadSalesLocations, loadSalesProjects } from '../lib/load-projects';
 import { loadConfirmedRoadTeams, loadReportSnapshot, syncReportSnapshot } from '../lib/load-show-report';
 import { Role } from '../lib/types';
 import { summarizeOfficeFinance, type OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
-import { reportPayments } from '../../../app/src/numbers/lib/payment-confirmations';
+import {
+  reportPayments,
+  type PaymentConfirmation,
+} from '../../../app/src/numbers/lib/payment-confirmations';
+import type { DealRow } from '../../../app/src/numbers/lib/parse-deals';
+import type { ShowProfitLoss } from '../../../app/src/numbers/lib/parse-profit-loss';
 import {
   locationMatchesShow,
   projectShowKeys,
@@ -45,6 +52,7 @@ import {
   groupReportExceptions,
   officeMetric,
   reduceRational,
+  readSalesmanTokens,
   reportAsOf,
   selectionTitle,
   tourReasonEntries,
@@ -56,6 +64,20 @@ import {
   type ShowSelection,
   type TourReasonCategory,
 } from '../../../app/src/numbers/lib/show-report';
+import {
+  FINANCIAL_RULE_CONFLICTS,
+  FINANCIAL_UNAVAILABLE,
+  allocateProjectSharedByShowId,
+  attributeCollectedByRep,
+  buildRepProfitability,
+  dealAssigneeRepNames,
+  financeRowsToInputs,
+  formatMoneyCents,
+  provisionalDerivedFees,
+  sharedAllocationCentsForShowIds,
+  summarizeShowExpenseCents,
+} from '../../../app/src/numbers/lib/financial-report';
+import { downloadTextFile, repProfitabilityCsv } from '../../../app/src/numbers/lib/financial-export';
 
 type ReportMode = 'overview' | 'road' | 'call-center';
 
@@ -111,6 +133,7 @@ function matchesReportFilters(
 export default function Reports() {
   const { me } = useAuth();
   const canSync = hasRole(me, 'admin');
+  const canViewFinancials = hasRole(me, 'admin');
   const reportShortcuts = REPORT_SHORTCUTS.filter(
     (item) => !item.roles || item.roles.some((role) => hasRole(me, role)),
   );
@@ -127,9 +150,12 @@ export default function Reports() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [locationId, setLocationId] = useState<string | null>(null);
   const [payments, setPayments] = useState<ReportPayment[]>([]);
+  const [paymentConfirmations, setPaymentConfirmations] = useState<PaymentConfirmation[]>([]);
   const [officeStatus, setOfficeStatus] = useState<'ready' | 'unavailable'>('unavailable');
   const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
   const [financeStatus, setFinanceStatus] = useState<'ready' | 'unavailable'>('unavailable');
+  const [dealRows, setDealRows] = useState<DealRow[]>([]);
+  const [profitLossShows, setProfitLossShows] = useState<ShowProfitLoss[] | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -177,9 +203,11 @@ export default function Reports() {
       void logQuietError('reports/office-corrections', 'Office corrections could not be loaded.');
     }
     if (confirmations.state === 'ready') {
+      setPaymentConfirmations(confirmations.rows);
       setPayments(reportPayments(confirmations.rows));
       setOfficeStatus('ready');
     } else {
+      setPaymentConfirmations([]);
       setPayments([]);
       setOfficeStatus('unavailable');
       void logQuietError('reports/payment-confirmations', 'Payment confirmations could not be loaded.');
@@ -234,6 +262,33 @@ export default function Reports() {
       cancelled = true;
     };
   }, [state.status]);
+
+  useEffect(() => {
+    if (state.status !== 'ready' || !canViewFinancials) return;
+    let cancelled = false;
+    void loadAllDeals('names').then((result) => {
+      if (cancelled) return;
+      if (result.state === 'ready') {
+        setDealRows(result.rows);
+      } else {
+        setDealRows([]);
+        void logQuietError('reports/deals', 'Deals could not be loaded for profitability.');
+      }
+    });
+    void loadShowProfitLoss()
+      .then((rows) => {
+        if (!cancelled) setProfitLossShows(rows);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProfitLossShows(null);
+          void logQuietError('reports/profit-loss', 'Show expenses could not be loaded for profitability.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.status, canViewFinancials]);
 
   useEffect(() => {
     if (state.status !== 'ready' || showKey === 'ytd') return;
@@ -405,10 +460,50 @@ export default function Reports() {
     ? selectionTitle(showLabel, mode === 'overview' ? null : rep, mode === 'overview' ? null : teamName)
     : selectionTitle(showLabel, callTeam, null);
   const includedShows = reportMode === 'road' ? report.includedShows : callCenter.includedShows;
+  const scopedFinanceRows = projectId || locationId
+    ? financeRows.filter((row) => filteredShowKeys.has(reportShowKey(row.spreadsheetId, row.sheetId)))
+    : financeRows;
+  const expenseShowKeys = selected
+    ? new Set([reportShowKey(selected.spreadsheetId, selected.sheetId)])
+    : filteredShowKeys;
+  const allProjectShowIds = new Set(projects.flatMap((project) => project.showIds));
+  const linkedShowIds: string[] = [];
+  for (const project of (selectedProject ? [selectedProject] : projects)) {
+    for (const show of project.shows) {
+      if (
+        show.spreadsheetId
+        && show.sheetId !== null
+        && expenseShowKeys.has(reportShowKey(show.spreadsheetId, show.sheetId))
+      ) {
+        linkedShowIds.push(show.id);
+      }
+    }
+  }
+  const reportTabs = selected
+    ? filteredShows
+      .filter((show) => reportShowKey(show.spreadsheetId, show.sheetId) === reportShowKey(selected.spreadsheetId, selected.sheetId))
+      .map((show) => show.tab)
+    : filteredShows.map((show) => show.tab);
+  const unlinkedProfitShows = (profitLossShows ?? []).filter((show) => {
+    if (allProjectShowIds.has(show.showId)) return false;
+    if (selectedProject) return false;
+    if (!(selected || projectId || locationId)) return true;
+    return reportTabs.some(
+      (tab) => tab === show.showName || locationMatchesShow(show.showName, tab, tab.split(' — ')[0]?.trim() || null),
+    );
+  });
+  const applicableShowIds = [...new Set([...linkedShowIds, ...unlinkedProfitShows.map((show) => show.showId)])];
+  const scopedProfitShows = profitLossShows === null
+    ? null
+    : profitLossShows.filter((show) => applicableShowIds.includes(show.showId));
+  // Allocate shared costs across each full project first, then take only applicable shares.
+  const sharedByShow = allocateProjectSharedByShowId(selectedProject ? [selectedProject] : projects);
+  const operatingSharedCents = sharedAllocationCentsForShowIds(sharedByShow, applicableShowIds);
+  const operatingShowExpenseCents = scopedProfitShows === null
+    ? null
+    : summarizeShowExpenseCents(scopedProfitShows).cents;
   const financeSummary = summarizeOfficeFinance(
-    projectId || locationId
-      ? financeRows.filter((row) => filteredShowKeys.has(reportShowKey(row.spreadsheetId, row.sheetId)))
-      : financeRows,
+    scopedFinanceRows,
     selected ? { spreadsheetId: selected.spreadsheetId, sheetId: selected.sheetId } : 'ytd',
   );
   const financeValue = (ready: string | null) =>
@@ -617,11 +712,29 @@ export default function Reports() {
           <GroupMetrics
             financeStatus={financeStatus}
             financeSummary={financeSummary}
+            financeRows={scopedFinanceRows}
+            financeSelection={
+              selected ? { spreadsheetId: selected.spreadsheetId, sheetId: selected.sheetId } : 'ytd'
+            }
             group={report.selected}
             officeStatus={report.officeStatus}
             showChart={mode === 'overview' || mode === 'road'}
             showTable={mode === 'overview' || mode === 'road'}
             reps={report.reps}
+            canViewFinancials={canViewFinancials}
+            deals={dealRows}
+            paymentConfirmations={paymentConfirmations}
+            bookings={records.flatMap((record) => {
+              if (!record.spreadsheetId || record.sheetId === undefined || record.sheetId === null) return [];
+              return [{
+                spreadsheetId: record.spreadsheetId,
+                sheetId: record.sheetId,
+                bookingId: record.bookingId,
+                repNames: readSalesmanTokens(record.salesman).tokens,
+              }];
+            })}
+            showExpenseCents={operatingShowExpenseCents}
+            sharedProjectCents={operatingSharedCents}
           />
         ) : (
           <CallCenterMetrics metrics={callCenter.selected} reasons={callCenter.reasons} />
@@ -722,17 +835,33 @@ function GroupMetrics({
   officeStatus,
   financeStatus,
   financeSummary,
+  financeRows,
+  financeSelection,
   showChart,
   showTable,
   reps,
+  canViewFinancials,
+  deals,
+  paymentConfirmations,
+  bookings,
+  showExpenseCents,
+  sharedProjectCents,
 }: {
   group: MetricGroup;
   officeStatus: 'ready' | 'unavailable';
   financeStatus: 'ready' | 'unavailable';
   financeSummary: ReturnType<typeof summarizeOfficeFinance>;
+  financeRows: OfficeFinanceRow[];
+  financeSelection: { spreadsheetId: string; sheetId: number } | 'ytd';
   showChart: boolean;
   showTable: boolean;
   reps: ReturnType<typeof buildShowReport>['reps'];
+  canViewFinancials: boolean;
+  deals: readonly DealRow[];
+  paymentConfirmations: readonly PaymentConfirmation[];
+  bookings: readonly { spreadsheetId: string; sheetId: number; bookingId: string; repNames: readonly string[] }[];
+  showExpenseCents: number | null;
+  sharedProjectCents: number;
 }) {
   const average = averageWrittenSale(group);
   const paidAverage = averageConfirmedPaidSale(group);
@@ -892,6 +1021,20 @@ function GroupMetrics({
         <RepPerformanceTable title="Sales Rep Performance" reps={reps} officeStatus={officeStatus} />
       ) : null}
 
+      {showTable && canViewFinancials ? (
+        <RepProfitabilityPanel
+          reps={reps}
+          financeStatus={financeStatus}
+          financeRows={financeRows}
+          financeSelection={financeSelection}
+          deals={deals}
+          paymentConfirmations={paymentConfirmations}
+          bookings={bookings}
+          showExpenseCents={showExpenseCents}
+          sharedProjectCents={sharedProjectCents}
+        />
+      ) : null}
+
       <Card title="All metrics">
         <MetricList rows={[
           ['Tours', tourTotal],
@@ -977,6 +1120,142 @@ function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCoun
       <ReasonBreakdown title="POP tour reasons" category={reasons.pop} noneMessage={UNAVAILABLE_VALUE} />
       <ReasonBreakdown title="NQ tour reasons" category={reasons.nq} noneMessage={UNAVAILABLE_VALUE} />
     </div>
+  );
+}
+
+function buildDealAttributionEntries(
+  deals: readonly DealRow[],
+  paymentConfirmations: readonly PaymentConfirmation[],
+  bookings: readonly { spreadsheetId: string; sheetId: number; bookingId: string; repNames: readonly string[] }[],
+): { dealId: string; repNames: readonly string[] }[] {
+  const byBooking = new Map<string, readonly string[]>();
+  for (const booking of bookings) {
+    if (booking.bookingId === '') continue;
+    byBooking.set(`${booking.spreadsheetId}:${booking.sheetId}:${booking.bookingId}`, booking.repNames);
+  }
+  const byDealId = new Map<string, readonly string[]>();
+  for (const deal of deals) {
+    byDealId.set(deal.dealId, dealAssigneeRepNames(deal));
+  }
+  // Prefer salesman tokens from non-blank booking matches so names align with the rep table.
+  for (const confirmation of paymentConfirmations) {
+    if (confirmation.bookingId === '') continue;
+    const names = byBooking.get(
+      `${confirmation.spreadsheetId}:${confirmation.sheetId}:${confirmation.bookingId}`,
+    );
+    if (names && names.length > 0) {
+      byDealId.set(confirmation.dealId, names);
+    }
+  }
+  return [...byDealId.entries()].map(([dealId, repNames]) => ({ dealId, repNames }));
+}
+
+function RepProfitabilityPanel({
+  reps,
+  financeStatus,
+  financeRows,
+  financeSelection,
+  deals,
+  paymentConfirmations,
+  bookings,
+  showExpenseCents,
+  sharedProjectCents,
+}: {
+  reps: ReturnType<typeof buildShowReport>['reps'];
+  financeStatus: 'ready' | 'unavailable';
+  financeRows: OfficeFinanceRow[];
+  financeSelection: { spreadsheetId: string; sheetId: number } | 'ytd';
+  deals: readonly DealRow[];
+  paymentConfirmations: readonly PaymentConfirmation[];
+  bookings: readonly { spreadsheetId: string; sheetId: number; bookingId: string; repNames: readonly string[] }[];
+  showExpenseCents: number | null;
+  sharedProjectCents: number;
+}) {
+  const scoped = financeSelection === 'ytd'
+    ? financeRows
+    : financeRows.filter(
+      (row) => row.spreadsheetId === financeSelection.spreadsheetId && row.sheetId === financeSelection.sheetId,
+    );
+  const statusByDealId = new Map([
+    ...paymentConfirmations.map((row) => [row.dealId, row.status] as const),
+    ...deals.map((deal) => [deal.dealId, deal.confirmedStatus] as const),
+  ]);
+  const attributionDeals = buildDealAttributionEntries(deals, paymentConfirmations, bookings);
+  const derived = financeStatus === 'ready'
+    ? provisionalDerivedFees(financeRowsToInputs(scoped, statusByDealId))
+    : { status: 'unavailable' as const, lines: [], totalCents: null };
+  const attributed = financeStatus === 'ready'
+    ? attributeCollectedByRep({ finance: scoped, deals: attributionDeals })
+    : { byRep: new Map<string, number>(), entered: false };
+  const rows = buildRepProfitability({
+    reps: reps.map((rep) => ({
+      name: rep.name,
+      collectedCents: attributed.entered ? (attributed.byRep.get(rep.name) ?? 0) : null,
+    })),
+    showExpenseCents,
+    sharedProjectCents,
+    derivedFeeCents: derived.status === 'ready' ? derived.totalCents : null,
+  });
+
+  return (
+    <Card
+      title="Sales rep profitability"
+      actions={(
+        <div className="actions print-hide">
+          <button
+            className="btn btn-ghost btn-sm"
+            type="button"
+            disabled={rows.length === 0}
+            onClick={() => downloadTextFile('rep-profitability.csv', repProfitabilityCsv(rows))}
+          >
+            Export CSV
+          </button>
+        </div>
+      )}
+    >
+      <p className="muted">
+        Admin-only. Collected uses office-entered amount collected attributed by unique deal identity — not written sales or Paid in Full contract values.
+        Show operating expenses and each seminar's share of project costs (allocated across the full project before this report filter) are then split evenly across listed reps.
+        Unlinked seminars keep their own show expenses with no project share. Partial expense records stay Unavailable; $0.00 is a confirmed zero.
+        Provisional fees apply only to Paid in Full deals with verified payment information.
+      </p>
+      {rows.length === 0 ? <p className="muted small">No rep data yet</p> : (
+        <div className="table-wrap">
+          <table className="perf-table">
+            <thead>
+              <tr>
+                <th>Rep</th>
+                <th className="right">Collected (office-entered)</th>
+                <th className="right">Provisional derived share</th>
+                <th className="right">Net after provisional fees</th>
+                <th className="right">Confirmed operating net</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.repName}>
+                  <td>{row.repName}</td>
+                  <td className="right mono">{formatMoneyCents(row.collectedCents)}</td>
+                  <td className="right mono">{formatMoneyCents(row.derivedFeeCents)}</td>
+                  <td className="right mono">
+                    {formatMoneyCents(
+                      row.collectedCents === null || row.derivedFeeCents === null
+                        ? null
+                        : row.collectedCents - row.derivedFeeCents,
+                    )}
+                  </td>
+                  <td className="right mono">{formatMoneyCents(row.confirmedNetCents)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {derived.status === 'unavailable' ? (
+        <p className="small muted">Provisional fees: {FINANCIAL_UNAVAILABLE}</p>
+      ) : null}
+      <p className="small muted">Conflicts: {FINANCIAL_RULE_CONFLICTS.map((item) => item.id).join(', ')}</p>
+    </Card>
   );
 }
 

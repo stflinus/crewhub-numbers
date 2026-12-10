@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { dealAssigneeView, directoryView, type AppScreen } from '../lib/access';
@@ -7,8 +7,11 @@ import { importManifestDeals } from '../lib/import-manifest-deals';
 import { clearedDealFilters, matchingDeals, type DealFilters } from '../lib/filter-deals';
 import { loadDeals } from '../lib/load-deals';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { loadSalesProjects } from '../lib/load-projects';
 import { paymentConfirmationText, type PaymentConfirmation } from '../lib/payment-confirmations';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-deals';
+import { buildProjectDealReport, formatMoneyCents } from '../lib/financial-report';
+import type { SalesProject } from '../lib/parse-projects';
 import { DealCorrectionEditor } from './deal-correction-editor';
 import { DealFiltersBar } from './deal-filters';
 import { DealNotes } from './deal-notes';
@@ -106,6 +109,8 @@ export function DealList({ source }: { source: DealSource }) {
   const [filters, setFilters] = useState<DealFilters>(clearedDealFilters);
   const [query, setQuery] = useState('');
   const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
+  const [projectId, setProjectId] = useState('all');
+  const [projects, setProjects] = useState<SalesProject[]>([]);
   const [reloadToken, setReloadToken] = useState(0);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState('');
@@ -117,6 +122,21 @@ export function DealList({ source }: { source: DealSource }) {
   const peopleView = directoryView(session.roles) ?? 'ids';
   const loadKey = `${session.accountId ?? ''}:${source}:${view}:${reloadToken}`;
   const state: DealState = loaded?.key === loadKey ? loaded.state : { status: 'loading' };
+
+  useEffect(() => {
+    if (source !== 'all-deals') return;
+    let cancelled = false;
+    void loadSalesProjects(true)
+      .then((next) => {
+        if (!cancelled) setProjects(next);
+      })
+      .catch(() => {
+        if (!cancelled) setProjects([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source]);
 
   useEffect(() => {
     if (!session.accountId) return;
@@ -173,6 +193,17 @@ export function DealList({ source }: { source: DealSource }) {
     setReloadToken((current) => current + 1);
   }
 
+  const selectedProject = projects.find((project) => project.id === projectId) ?? null;
+  const projectShowIds = selectedProject ? new Set(selectedProject.showIds) : null;
+  const readyRows = state.status === 'ready' ? state.rows : [];
+  const projectScopedRows = useMemo(
+    () => (source === 'all-deals' && projectShowIds
+      ? readyRows.filter((deal) => projectShowIds.has(deal.showId))
+      : readyRows),
+    [source, projectShowIds, readyRows],
+  );
+  const projectDealReport = selectedProject ? buildProjectDealReport(projectScopedRows) : null;
+
   if (state.status === 'loading') {
     return (
       <ScrollView contentContainerStyle={styles.container} style={styles.screen}>
@@ -192,7 +223,7 @@ export function DealList({ source }: { source: DealSource }) {
   }
   const needle = query.trim().toLocaleLowerCase('en-US');
   const matchedIds = new Set(
-    (source === 'all-deals' ? matchingDeals(state.rows, filters) : state.rows)
+    (source === 'all-deals' ? matchingDeals(projectScopedRows, filters) : state.rows)
       .filter((deal) => {
         if (source !== 'all-deals') return true;
         if (officeStatus !== 'all' && deal.confirmedStatus !== officeStatus) return false;
@@ -236,6 +267,39 @@ export function DealList({ source }: { source: DealSource }) {
             style={styles.search}
             value={query}
           />
+          <Text style={styles.detail}>Project</Text>
+          <View style={styles.statusRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: projectId === 'all' }}
+              onPress={() => setProjectId('all')}
+              style={[styles.choice, projectId === 'all' && styles.statusOn]}
+            >
+              <Text>All projects</Text>
+            </Pressable>
+            {projects.map((project) => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: projectId === project.id }}
+                key={project.id}
+                onPress={() => setProjectId(project.id)}
+                style={[styles.choice, projectId === project.id && styles.statusOn]}
+              >
+                <Text>{project.name}</Text>
+              </Pressable>
+            ))}
+          </View>
+          {selectedProject && projectDealReport ? (
+            <View style={styles.deal}>
+              <Text style={styles.show}>Project deal report · {selectedProject.name}</Text>
+              <Text style={styles.detail}>
+                Paid in Full: {projectDealReport.paidCount} · {formatMoneyCents(projectDealReport.paidSaleCents)}
+              </Text>
+              <Text style={styles.detail}>
+                Unpaid written: {projectDealReport.unpaidCount} · {formatMoneyCents(projectDealReport.unpaidSaleCents)}
+              </Text>
+            </View>
+          ) : null}
           <Text style={styles.detail}>Office status</Text>
           <View style={styles.statusRow}>
             {(['all', 'paid_in_full', 'canceled'] as const).map((status) => (
@@ -250,8 +314,8 @@ export function DealList({ source }: { source: DealSource }) {
               </Pressable>
             ))}
           </View>
-          <DealFiltersBar filters={filters} onChange={setFilters} rows={state.rows} />
-          <Text style={styles.detail}>{matchedIds.size} of {state.rows.length} written deals. Rep names can be unmatched to an employee.</Text>
+          <DealFiltersBar filters={filters} onChange={setFilters} rows={projectScopedRows} />
+          <Text style={styles.detail}>{matchedIds.size} of {projectScopedRows.length} written deals. Rep names can be unmatched to an employee.</Text>
         </>
       ) : null}
       {state.rows.length === 0 ? (

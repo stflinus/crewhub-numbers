@@ -48,6 +48,9 @@ import { paymentConfirmationText, type PaymentConfirmation } from '../../../app/
 import { filterDirectoryRows, type DirectoryRow } from '../../../app/src/numbers/lib/parse-employee-directory';
 import { dealStatusLabel, type DealRow, type DealStatus } from '../../../app/src/numbers/lib/parse-deals';
 import type { DealNote } from '../../../app/src/numbers/lib/parse-deal-notes';
+import { buildProjectDealReport, formatMoneyCents } from '../../../app/src/numbers/lib/financial-report';
+import { downloadTextFile, projectDealsCsv } from '../../../app/src/numbers/lib/financial-export';
+import type { OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
 import type { SalesProject } from '../../../app/src/numbers/lib/parse-projects';
 import { isRepName, repDisplayName, repNameKey } from '../../../app/src/numbers/lib/show-report';
 
@@ -122,11 +125,12 @@ export default function Deals() {
   const [officeStatus, setOfficeStatus] = useState<'all' | DealStatus>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
+  const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     const loader = teamLeadOnly ? loadTeamDeals(dealView) : loadAllDeals(dealView);
-    void Promise.all([loader, loadPaymentConfirmations()]).then(([result, payments]) => {
+    void Promise.all([loader, loadPaymentConfirmations(), loadDealOfficeFinance()]).then(([result, payments, finance]) => {
       if (cancelled) return;
       if (result.state === 'error') {
         setState({
@@ -140,6 +144,7 @@ export default function Deals() {
       }
       setState({ status: 'ready', rows: result.rows });
       setConfirmations(payments.state === 'ready' ? payments.rows : []);
+      setFinanceRows(finance.state === 'ready' ? finance.rows : []);
     });
     void loadSalesProjects(true)
       .then((next) => {
@@ -189,6 +194,14 @@ export default function Deals() {
       return needle === '' || searchText(deal).includes(needle);
     });
   }, [projectScopedRows, show, roadTeamId, officeStatus, repKey, query]);
+  const financeByDealId = useMemo(
+    () => new Map(financeRows.map((row) => [row.dealId, row])),
+    [financeRows],
+  );
+  const projectDealReport = useMemo(
+    () => (selectedProject ? buildProjectDealReport(projectScopedRows, financeByDealId) : null),
+    [selectedProject, projectScopedRows, financeByDealId],
+  );
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
 
   function reloadDeals() {
@@ -301,6 +314,50 @@ export default function Deals() {
         </form>
         <p className="small">{matched.length} of {rows.length} written deals</p>
       </Card>
+
+      {selectedProject && projectDealReport ? (
+        <Card
+          title={`Project deal report · ${selectedProject.name}`}
+          actions={(
+            <div className="actions print-hide">
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                onClick={() => downloadTextFile(
+                  `project-deals-${selectedProject.name.replace(/\s+/g, '-').toLowerCase()}.csv`,
+                  projectDealsCsv(projectDealReport),
+                )}
+              >
+                Export CSV
+              </button>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => window.print()}>Print</button>
+            </div>
+          )}
+        >
+          <p className="muted">
+            Written sale totals stay contract amounts. Collected uses office-entered amount collected only.
+            Unpaid written deals stay Canceled until marked Paid in Full. Counts use one row per written deal.
+          </p>
+          <div className="table-wrap">
+            <table className="pl-sheet">
+              <tbody>
+                <tr>
+                  <td>Paid in Full · written sales</td>
+                  <td className="num">{projectDealReport.paidCount} · {formatMoneyCents(projectDealReport.paidSaleCents)}</td>
+                </tr>
+                <tr>
+                  <td>Paid in Full · collected</td>
+                  <td className="num">{formatMoneyCents(projectDealReport.paidCollectedCents)}</td>
+                </tr>
+                <tr>
+                  <td>Unpaid written · written sales</td>
+                  <td className="num">{projectDealReport.unpaidCount} · {formatMoneyCents(projectDealReport.unpaidSaleCents)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
 
       <Card>
         {matched.length === 0 ? (
