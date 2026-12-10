@@ -1,5 +1,11 @@
 import { isNetworkFailure } from './auth-errors';
-import type { DealCorrectionApproval, DealCorrectionDraft, TourShowCode } from './deal-corrections';
+import {
+  isDealCorrectionApproval,
+  normalizeBookingIdInput,
+  type DealCorrectionApproval,
+  type DealCorrectionDraft,
+  type TourShowCode,
+} from './deal-corrections';
 import { supabase } from './supabase';
 
 export type ReasonOptionsLoad =
@@ -11,6 +17,8 @@ export type CorrectionSave =
       state: 'ready';
       dealId: string;
       approvalStatus: DealCorrectionApproval;
+      bookingId: string;
+      manifestBookingId: string;
       showCode: TourShowCode;
       popNqReason: string;
       salePrice: string;
@@ -31,6 +39,7 @@ export type ReportCorrection = {
   spreadsheetId: string;
   sheetId: number;
   bookingId: string;
+  matchBookingId: string;
   showCode: string;
   popNqReason: string;
   salePrice: string;
@@ -73,6 +82,7 @@ export async function saveDealOfficeCorrection(dealId: string, draft: DealCorrec
   try {
     const { data, error } = await supabase.rpc('save_deal_office_correction', {
       target_deal: dealId,
+      next_booking_id: normalizeBookingIdInput(draft.bookingId),
       next_show_code: draft.showCode,
       next_pop_nq_reason: draft.popNqReason,
       next_sale_price: draft.salePrice,
@@ -84,7 +94,9 @@ export async function saveDealOfficeCorrection(dealId: string, draft: DealCorrec
     const row = data as Record<string, unknown>;
     if (
       row.dealId !== dealId
-      || (row.approvalStatus !== 'pending_reapproval' && row.approvalStatus !== 'first_approved' && row.approvalStatus !== 'final_approved')
+      || !isDealCorrectionApproval(row.approvalStatus)
+      || typeof row.bookingId !== 'string'
+      || typeof row.manifestBookingId !== 'string'
       || typeof row.showCode !== 'string'
       || typeof row.popNqReason !== 'string'
       || typeof row.salePrice !== 'string'
@@ -100,6 +112,8 @@ export async function saveDealOfficeCorrection(dealId: string, draft: DealCorrec
       state: 'ready',
       dealId,
       approvalStatus: row.approvalStatus,
+      bookingId: row.bookingId,
+      manifestBookingId: row.manifestBookingId,
       showCode: row.showCode as TourShowCode,
       popNqReason: row.popNqReason,
       salePrice: row.salePrice,
@@ -114,30 +128,52 @@ export async function saveDealOfficeCorrection(dealId: string, draft: DealCorrec
   }
 }
 
-export async function firstApproveDealCorrection(dealId: string): Promise<CorrectionApproval> {
+async function approveRpc(
+  name: 'first_approve_deal_correction' | 'team_lead_approve_deal_correction' | 'final_approve_deal_correction',
+  dealId: string,
+  expected: DealCorrectionApproval,
+  unavailable: string,
+): Promise<CorrectionApproval> {
   try {
-    const { data, error } = await supabase.rpc('first_approve_deal_correction', { target_deal: dealId });
+    const { data, error } = await supabase.rpc(name, { target_deal: dealId });
     if (error) return { state: 'error', kind: failureKind(error), message: messageOf(error) };
-    if (!data || typeof data !== 'object' || (data as { dealId?: unknown }).dealId !== dealId) {
-      return { state: 'error', kind: 'unavailable', message: 'First approval could not be saved.' };
+    const row = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+    if (!row || row.dealId !== dealId || !isDealCorrectionApproval(row.approvalStatus) || row.approvalStatus !== expected) {
+      return { state: 'error', kind: 'unavailable', message: unavailable };
     }
-    return { state: 'ready', dealId, approvalStatus: 'first_approved' };
+    return { state: 'ready', dealId, approvalStatus: expected };
+  } catch (error) {
+    return { state: 'error', kind: failureKind(error), message: messageOf(error) };
+  }
+}
+
+export async function firstApproveDealCorrection(dealId: string): Promise<CorrectionApproval> {
+  return approveRpc('first_approve_deal_correction', dealId, 'first_approved', 'First approval could not be saved.');
+}
+
+export async function teamLeadApproveDealCorrection(dealId: string): Promise<CorrectionApproval> {
+  return approveRpc('team_lead_approve_deal_correction', dealId, 'team_lead_approved', 'Team lead approval could not be saved.');
+}
+
+export async function requestDealCorrectionChanges(dealId: string, requestNote: string): Promise<CorrectionApproval> {
+  try {
+    const { data, error } = await supabase.rpc('request_deal_correction_changes', {
+      target_deal: dealId,
+      request_note: requestNote.trim(),
+    });
+    if (error) return { state: 'error', kind: failureKind(error), message: messageOf(error) };
+    const row = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+    if (!row || row.dealId !== dealId || row.approvalStatus !== 'pending_reapproval') {
+      return { state: 'error', kind: 'unavailable', message: 'Request for changes could not be saved.' };
+    }
+    return { state: 'ready', dealId, approvalStatus: 'pending_reapproval' };
   } catch (error) {
     return { state: 'error', kind: failureKind(error), message: messageOf(error) };
   }
 }
 
 export async function finalApproveDealCorrection(dealId: string): Promise<CorrectionApproval> {
-  try {
-    const { data, error } = await supabase.rpc('final_approve_deal_correction', { target_deal: dealId });
-    if (error) return { state: 'error', kind: failureKind(error), message: messageOf(error) };
-    if (!data || typeof data !== 'object' || (data as { dealId?: unknown }).dealId !== dealId) {
-      return { state: 'error', kind: 'unavailable', message: 'Final approval could not be saved.' };
-    }
-    return { state: 'ready', dealId, approvalStatus: 'final_approved' };
-  } catch (error) {
-    return { state: 'error', kind: failureKind(error), message: messageOf(error) };
-  }
+  return approveRpc('final_approve_deal_correction', dealId, 'final_approved', 'Final approval could not be saved.');
 }
 
 export async function loadActiveDealOfficeCorrections(): Promise<
@@ -156,11 +192,12 @@ export async function loadActiveDealOfficeCorrections(): Promise<
         || typeof row.spreadsheet_id !== 'string'
         || typeof row.sheet_id !== 'number'
         || typeof row.booking_id !== 'string'
+        || typeof row.match_booking_id !== 'string'
         || typeof row.show_code !== 'string'
         || typeof row.pop_nq_reason !== 'string'
         || typeof row.sale_price !== 'string'
         || typeof row.salesman_text !== 'string'
-        || (row.approval_status !== 'pending_reapproval' && row.approval_status !== 'first_approved' && row.approval_status !== 'final_approved')
+        || !isDealCorrectionApproval(row.approval_status)
       ) {
         return { state: 'error', kind: 'unavailable' };
       }
@@ -169,6 +206,7 @@ export async function loadActiveDealOfficeCorrections(): Promise<
         spreadsheetId: row.spreadsheet_id,
         sheetId: row.sheet_id,
         bookingId: row.booking_id,
+        matchBookingId: row.match_booking_id,
         showCode: row.show_code,
         popNqReason: row.pop_nq_reason,
         salePrice: row.sale_price,

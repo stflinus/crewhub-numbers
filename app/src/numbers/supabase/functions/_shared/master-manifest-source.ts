@@ -84,6 +84,9 @@ export type MasterShow = {
   showEnd: string;
   maxRow: number;
   sessions: number;
+  /** Location-level director from Master column C when that location has one name. */
+  directorName: string | null;
+  headerNote: string | null;
   entries: (ManifestSession | ManifestRecord)[];
 };
 
@@ -97,6 +100,28 @@ export type MasterGap = {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+}
+
+function singleDirector(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  const tokens = trimmed.split(/[/\\&,]|\s+and\s+/i).map((token) => token.trim()).filter((token) => token !== '');
+  return tokens.length === 1 && tokens[0] === trimmed;
+}
+
+/**
+ * Show-level director is set only when every tour shares one person. Mixed column C
+ * names are valid per tour and do not produce a missing-director note.
+ */
+function directorFromReps(reps: readonly string[]): { directorName: string | null; headerNote: string | null } {
+  const directors = new Set(reps.map((rep) => rep.trim()));
+  const only = directors.size === 1 ? ([...directors][0] ?? '') : '';
+  if (directors.size === 1 && singleDirector(only)) {
+    return { directorName: only, headerNote: null };
+  }
+  return { directorName: null, headerNote: null };
 }
 
 function wholeNumber(value: unknown): number | null {
@@ -201,7 +226,8 @@ function record(row: MasterManifestRow): ManifestRecord {
     firstName: row.first_name,
     lastName: row.last_name,
     email: row.email,
-    columnE: '',
+    // Master row_id is the Client/Row ID from column A.
+    columnE: row.row_id,
     cell: row.cell,
     location: row.location,
     time: row.appointment_time,
@@ -214,6 +240,8 @@ function record(row: MasterManifestRow): ManifestRecord {
     salesman: row.salesman,
     salePrice: row.amount,
     popNqReason: row.pop_nq_reason,
+    // Column C director/podium presenter for this tour (stored as master_manifest.rep).
+    director: row.rep,
     notes: row.notes,
   };
 }
@@ -238,12 +266,12 @@ export function showsFromMasterRows(rows: readonly MasterManifestRow[]): { shows
     if (!first || first.sheet_id === 0) {
       continue;
     }
-    const withIds = group.filter((row) => row.booking_id !== '').sort((left, right) => left.source_row - right.source_row);
-    if (withIds.length === 0) {
+    const ordered = [...group].sort((left, right) => left.source_row - right.source_row);
+    if (ordered.length === 0) {
       continue;
     }
-    // Same choice as master_manifest_shows(): dated rows with a booking id, newest sync first.
-    const latest = withIds
+    // Same choice as master_manifest_shows(): dated rows, newest sync first. Blank booking IDs stay.
+    const latest = ordered
       .filter((row) => row.event_start !== null && row.event_end !== null && row.event_end >= row.event_start)
       .sort((left, right) => right.synced_at.localeCompare(left.synced_at) || left.event_name.localeCompare(right.event_name))[0];
     if (!latest || !latest.event_start || !latest.event_end) {
@@ -266,13 +294,14 @@ export function showsFromMasterRows(rows: readonly MasterManifestRow[]): { shows
     const entries: (ManifestSession | ManifestRecord)[] = [];
     let section: string | null = null;
     const sessions = new Set<string>();
-    for (const row of withIds) {
+    for (const row of ordered) {
       if (row.session !== '' && row.session !== section) {
         section = row.session;
         sessions.add(row.session);
       }
       entries.push(record(row));
     }
+    const director = directorFromReps(group.map((row) => row.rep));
     shows.push({
       spreadsheetId: latest.spreadsheet_id,
       manifest: latest.manifest,
@@ -282,6 +311,8 @@ export function showsFromMasterRows(rows: readonly MasterManifestRow[]): { shows
       showEnd: latest.event_end,
       maxRow: Math.max(...group.map((row) => row.source_row)),
       sessions: sessions.size,
+      directorName: director.directorName,
+      headerNote: director.headerNote,
       entries,
     });
   }

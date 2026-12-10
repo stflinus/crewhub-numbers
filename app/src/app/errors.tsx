@@ -81,6 +81,7 @@ function ErrorItem({
       <Text style={s.rowTitle}>{row.code} · {row.area}</Text>
       <Muted>{formatDateTime(row.created_at)}</Muted>
       <Badge tone={row.status === 'open' ? 'red' : 'grey'}>{row.status}</Badge>
+      {(row.occurrence_count ?? 1) > 1 ? <Muted>{row.occurrence_count} times</Muted> : null}
       <Text style={s.body}>{row.message}</Text>
       <Button title={open ? 'Hide details' : 'Details'} kind="ghost" small onPress={onToggle} />
       {open && (

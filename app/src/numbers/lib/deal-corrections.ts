@@ -2,7 +2,22 @@
 
 export type TourShowCode = 'YES' | 'POP' | 'NQ';
 
-export type DealCorrectionApproval = 'pending_reapproval' | 'first_approved' | 'final_approved';
+export type DealCorrectionApproval =
+  | 'pending_reapproval'
+  | 'first_approved'
+  | 'team_lead_approved'
+  | 'final_approved';
+
+export const DEAL_CORRECTION_APPROVALS: readonly DealCorrectionApproval[] = [
+  'pending_reapproval',
+  'first_approved',
+  'team_lead_approved',
+  'final_approved',
+];
+
+export function isDealCorrectionApproval(value: unknown): value is DealCorrectionApproval {
+  return typeof value === 'string' && (DEAL_CORRECTION_APPROVALS as readonly string[]).includes(value);
+}
 
 export type DealCorrectionRep = {
   employeeId: string;
@@ -10,12 +25,20 @@ export type DealCorrectionRep = {
 };
 
 export type DealCorrectionDraft = {
+  bookingId: string;
   showCode: TourShowCode;
   popNqReason: string;
   salePrice: string;
   representativeIds: string[];
   changeReason: string;
 };
+
+export const MAX_BOOKING_ID_LENGTH = 200;
+
+/** Trims a typed booking / client ID. Blank is allowed until corrected. */
+export function normalizeBookingIdInput(value: string): string {
+  return value.trim();
+}
 
 export const TOUR_SHOW_CODES: readonly TourShowCode[] = ['YES', 'POP', 'NQ'];
 
@@ -70,6 +93,9 @@ export function normalizeRepresentativeIds(ids: readonly string[]): string[] | n
 }
 
 export function validateDealCorrectionDraft(draft: DealCorrectionDraft): string | null {
+  if (normalizeBookingIdInput(draft.bookingId).length > MAX_BOOKING_ID_LENGTH) {
+    return 'The booking ID is too long.';
+  }
   if (!isTourShowCode(draft.showCode)) return 'Choose YES, POP, or NQ.';
   if (draft.popNqReason.length > 500) return 'The associated reason is too long.';
   if (salePriceInputCents(draft.salePrice) === null) return 'Enter a sale price greater than zero.';
@@ -83,7 +109,8 @@ export function validateDealCorrectionDraft(draft: DealCorrectionDraft): string 
 
 export function correctionApprovalLabel(status: DealCorrectionApproval | null): string {
   if (status === 'final_approved') return 'Final approved';
-  if (status === 'first_approved') return 'First approved. Waiting for Mike’s final approval.';
+  if (status === 'team_lead_approved') return 'Team lead approved. Waiting for Mike’s final approval.';
+  if (status === 'first_approved') return 'First approved. Waiting for team lead review.';
   if (status === 'pending_reapproval') return 'Saved. Waiting for approval.';
   return 'No office correction';
 }

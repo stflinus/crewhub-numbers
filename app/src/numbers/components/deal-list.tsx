@@ -12,7 +12,9 @@ import { dealStatusLabel, type DealRow, type DealStatus } from '../lib/parse-dea
 import { DealCorrectionEditor } from './deal-correction-editor';
 import { DealFiltersBar } from './deal-filters';
 import { DealNotes } from './deal-notes';
+import { DealOfficeFinanceEditor } from './deal-office-finance';
 import { DealStatusControl } from './deal-status';
+import { TeamLeadCorrectionActions } from './team-lead-correction-actions';
 
 type DealSource = Extract<AppScreen, 'my-deals' | 'team-deals' | 'all-deals'>;
 
@@ -42,17 +44,21 @@ function DealBlock({
   deal,
   onStatus,
   correction,
+  teamLeadReview,
+  officeFinance,
 }: {
   deal: DealRow;
   confirmation?: PaymentConfirmation;
   onStatus?: (dealId: string, status: DealStatus) => void;
   correction?: { view: 'ids' | 'names'; isFinalApprover: boolean; onChanged: () => void };
+  teamLeadReview?: { onChanged: () => void };
+  officeFinance?: boolean;
 }) {
   const client = [deal.clientGivenName, deal.clientFamilyName].filter((part) => part !== '').join(' ');
   return (
     <View style={styles.deal}>
       <Text style={styles.show}>{deal.showName}</Text>
-      <Text style={styles.booking}>Booking ID {deal.bookingId}</Text>
+      <Text style={styles.booking}>{deal.bookingId === '' ? 'No booking ID' : `Booking ID ${deal.bookingId}`}</Text>
       {line('Client', client)}
       {line('Email', deal.clientEmail)}
       {line('Cell', deal.clientCell)}
@@ -83,6 +89,8 @@ function DealBlock({
           view={correction.view}
         />
       ) : null}
+      {teamLeadReview ? <TeamLeadCorrectionActions deal={deal} onChanged={teamLeadReview.onChanged} /> : null}
+      {officeFinance ? <DealOfficeFinanceEditor dealId={deal.dealId} /> : null}
       {line('Appointment CONF/CXL', deal.appointmentConfCxl)}
       {line('Road team', deal.roadTeams)}
       {line('Reps', deal.assigneeNames ?? deal.assigneeIds)}
@@ -103,6 +111,8 @@ export function DealList({ source }: { source: DealSource }) {
   const [importMessage, setImportMessage] = useState('');
   const [confirmations, setConfirmations] = useState<PaymentConfirmation[]>([]);
   const isAdmin = session.roles.includes('admin');
+  const isSupport = session.roles.includes('support');
+  const canEditOfficeFinance = isAdmin || isSupport;
   const isFinalApprover = session.roles.includes('final_approver');
   const peopleView = directoryView(session.roles) ?? 'ids';
   const loadKey = `${session.accountId ?? ''}:${source}:${view}:${reloadToken}`;
@@ -210,11 +220,6 @@ export function DealList({ source }: { source: DealSource }) {
       removeClippedSubviews={false}
       style={styles.screen}
     >
-      <Text style={styles.note}>
-        {source === 'all-deals'
-          ? 'Support and admin can set Paid in Full or Canceled. The change is stored immediately and does not need approval.'
-          : 'Deal status is shown here. Only support and admin can change a deal.'}
-      </Text>
       {source === 'all-deals' && isAdmin ? (
         <Pressable accessibilityRole="button" disabled={importing} onPress={() => void importWrittenDeals()} style={styles.choice}>
           <Text>{importing ? 'Importing…' : 'Import written deals'}</Text>
@@ -265,7 +270,11 @@ export function DealList({ source }: { source: DealSource }) {
                   ? { view: peopleView, isFinalApprover, onChanged: refreshDeals }
                   : undefined
               }
+              teamLeadReview={
+                source === 'team-deals' ? { onChanged: refreshDeals } : undefined
+              }
               deal={deal}
+              officeFinance={source === 'all-deals' && canEditOfficeFinance}
               onStatus={
                 source === 'all-deals'
                   ? (dealId, status) => {

@@ -1,4 +1,4 @@
-import { reportingWeekContaining } from './expense-week';
+import { reportingWeekContaining } from './expense-week.ts';
 
 /**
  * TODO: CONFIRM WITH MIKE — The Friday commission cutoff and late-payment treatment are provisional business rules. Verify before production deployment.

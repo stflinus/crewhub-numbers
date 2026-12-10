@@ -54,7 +54,7 @@
     "test:numbers:deals": "node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-deals.mts",
     "test:numbers:report": "node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-show-report.mts",
     "test:numbers:master": "node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-master-manifest.mts",
-    "test:numbers:manifest": "node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-manifest-preview.mts",
+    "test:numbers:manifest": "node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-manifest-preview.mts && node --experimental-strip-types --import ./src/numbers/scripts/register-ts.mjs src/numbers/scripts/test-development-master.mts",
     "lint": "expo lint",
     "test:integration": "node scripts/test-numbers-integration.mjs",
     "test:integration:local": "node scripts/test-single-login-local.mjs",

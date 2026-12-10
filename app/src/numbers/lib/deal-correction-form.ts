@@ -4,6 +4,7 @@ import {
   equalSaleShares,
   formatSalePriceCents,
   isTourShowCode,
+  normalizeBookingIdInput,
   normalizeRepresentativeIds,
   salePriceInputCents,
   type DealCorrectionDraft,
@@ -23,6 +24,7 @@ export function draftFromDeal(deal: DealRow): DealCorrectionDraft {
   const showCode: TourShowCode = isTourShowCode(deal.showCode) ? deal.showCode : 'YES';
   const cents = salePriceInputCents(deal.salePrice);
   return {
+    bookingId: deal.bookingId,
     showCode,
     popNqReason: deal.popNqReason ?? '',
     salePrice: cents === null ? deal.salePrice : formatSalePriceCents(cents),
@@ -55,14 +57,15 @@ export function repLabel(employeeId: string, directory: readonly DirectoryRow[],
   return row ? directoryLabel(row, view) : employeeId;
 }
 
-/** True when classification, reason, sale, or reps differ from the stored deal. */
+/** True when booking ID, classification, reason, sale, or reps differ from the stored deal. */
 export function draftDiffersFromDeal(draft: DealCorrectionDraft, deal: DealRow): boolean {
   const base = draftFromDeal(deal);
   const draftCents = salePriceInputCents(draft.salePrice);
   const baseCents = salePriceInputCents(base.salePrice);
   const draftReps = normalizeRepresentativeIds(draft.representativeIds);
   return (
-    draft.showCode !== base.showCode
+    normalizeBookingIdInput(draft.bookingId) !== normalizeBookingIdInput(base.bookingId)
+    || draft.showCode !== base.showCode
     || draft.popNqReason.trim() !== base.popNqReason.trim()
     || draftCents !== baseCents
     || draftReps === null

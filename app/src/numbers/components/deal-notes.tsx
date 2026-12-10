@@ -80,7 +80,6 @@ export function DealNotes({ dealId }: { dealId: string }) {
   return (
     <View collapsable={false} style={styles.notes}>
       <Text style={styles.heading}>Notes</Text>
-      <Text style={styles.note}>Notes are permanent. A correction is a new note.</Text>
       {state.status === 'loading' ? <ActivityIndicator /> : null}
       {state.status === 'error' ? (
         <Text accessibilityRole="alert" style={styles.message}>

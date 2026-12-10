@@ -45,6 +45,23 @@ export async function loadAllDeals(view: 'ids' | 'names'): Promise<DealLoad> {
   }
 }
 
+/** Loads retained road-team deals for a team lead, including correction status. */
+export async function loadTeamDeals(view: 'ids' | 'names' = 'ids'): Promise<DealLoad> {
+  try {
+    const { data, error } = await supabase.rpc('team_deals');
+    if (error) {
+      return { state: 'error', kind: failureKind(error) };
+    }
+    const payload = interpretDeals(data, view, 'basic');
+    if (payload.status === 'invalid') {
+      return { state: 'error', kind: 'unavailable' };
+    }
+    return { state: 'ready', rows: payload.rows };
+  } catch (error) {
+    return { state: 'error', kind: failureKind(error) };
+  }
+}
+
 /** Stores Paid in Full or Canceled. The database records the signed-in employee. */
 export async function updateDealStatus(dealId: string, status: DealStatus): Promise<DealStatusUpdate> {
   try {

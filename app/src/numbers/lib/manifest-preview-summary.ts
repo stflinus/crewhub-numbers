@@ -1,4 +1,5 @@
 import type { ManifestEntry } from '../supabase/functions/_shared/parse-manifest-sheet';
+import { isRepName, readSalesmanTokens } from './show-report';
 
 const attendedShowCodes = new Set(['YES', 'POP', 'NQ']);
 
@@ -10,12 +11,11 @@ export function attendedSalesmanTokens(entries: readonly ManifestEntry[]): strin
     if (entry.kind !== 'record' || !attendedShowCodes.has(entry.showCode)) {
       continue;
     }
-    for (const part of entry.salesman.split(/[/\\&]/)) {
-      const token = part.trim();
-      if (token === '' || seen.has(token)) {
+    for (const token of readSalesmanTokens(entry.salesman).tokens) {
+      if (!isRepName(token) || seen.has(token.toLocaleLowerCase('en-US'))) {
         continue;
       }
-      seen.add(token);
+      seen.add(token.toLocaleLowerCase('en-US'));
       tokens.push(token);
     }
   }

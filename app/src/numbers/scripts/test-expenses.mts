@@ -31,6 +31,11 @@ import {
 import { reimbursementViewerHtml, reimbursementViewerScript } from '../lib/reimbursement-viewer.ts';
 import { cloudflarePagesRoute, cloudflareResponseHeaders } from './cloudflare-pages-headers.ts';
 import {
+  alreadySubmittedMessage,
+  draftSubmissionForWeek,
+  filedSubmissionForWeek,
+} from '../lib/expense-reminder-actions.ts';
+import {
   EXPENSE_RULES,
   EXPENSE_UNRESOLVED_RULES,
   expenseEventLabel,
@@ -44,6 +49,7 @@ import {
   interpretPaidReimbursements,
   formatExpenseAmount,
   normalizeExpenseAmount,
+  type ExpenseSubmission,
 } from '../lib/parse-expenses.ts';
 
 const friday = reportingWeekContaining('2026-12-04');
@@ -141,6 +147,12 @@ assert.equal(unlocked.locked, false);
 assert.equal(unlocked.reminders[0].weekEnd, '2026-12-11');
 assert.equal(unlocked.reminders[0].daysOverdue, 5);
 
+assert.equal(alreadySubmittedMessage(true, 'Nov 28 – Dec 4'), 'Nov 28 – Dec 4 is already filed. The reminder was cleared.');
+assert.equal(
+  alreadySubmittedMessage(false, 'Nov 28 – Dec 4'),
+  'Nov 28 – Dec 4 is not filed yet. Complete the form below and submit, or declare no expenses.',
+);
+
 const submission = interpretExpenseSubmission({
   submissionId: '11111111-1111-4111-8111-111111111111',
   weekStart: '2026-11-28',
@@ -205,6 +217,10 @@ assert.equal(normalizeExpenseAmount('0'), null);
 assert.equal(submission.lines[0].receipts[0].storagePath, null);
 assert.equal(interpretExpenseList([submission]).length, 1);
 assert.throws(() => interpretExpenseSubmission({ ...submission, status: 'approved' }), /expense status/);
+assert.equal(filedSubmissionForWeek([submission], '2026-12-04')?.submissionId, submission.submissionId);
+assert.equal(filedSubmissionForWeek([submission], '2026-12-11'), null);
+assert.equal(draftSubmissionForWeek([{ ...submission, status: 'draft' } as ExpenseSubmission], '2026-11-28')?.weekStart, '2026-11-28');
+assert.equal(draftSubmissionForWeek([submission], '2026-11-28'), null);
 
 const migration = fs.readFileSync(new URL('../../../../supabase/migrations/20261203060000_weekly_expenses.sql', import.meta.url), 'utf8');
 assert.equal(migration.includes("status = 'submitted'"), true);
@@ -223,6 +239,10 @@ assert.equal(page.includes('{EXPENSE_RULES}'), true);
 assert.equal(page.includes('EXPENSE_UNRESOLVED_RULES'), false);
 assert.equal(page.includes('Open rules'), false);
 assert.equal(page.includes('No expenses this week'), true);
+assert.equal(page.includes('No expenses to report'), true);
+assert.equal(page.includes('Already submitted'), true);
+assert.equal(page.includes('fileNoExpensesDeclaration'), true);
+assert.equal(page.includes('verifyAlreadySubmitted'), true);
 assert.equal(page.includes('cannot include a receipt'), true);
 assert.equal(page.includes('Access locked'), true);
 assert.equal(page.includes('Save draft'), true);
@@ -274,6 +294,9 @@ assert.equal(expenseHome.includes('ExpensePdfEditor'), true);
 assert.equal(expenseHome.includes('Open rules'), false);
 assert.equal(expenseHome.includes('EXPENSE_UNRESOLVED_RULES'), false);
 assert.equal(expenseHome.includes('No expenses this week'), true);
+assert.equal(expenseHome.includes('No expenses to report'), true);
+assert.equal(expenseHome.includes('Already submitted'), true);
+assert.equal(expenseHome.includes('fileNoExpensesDeclaration'), true);
 assert.equal(expenseHome.includes('cannot include a receipt'), true);
 assert.equal(expenseHome.includes('{EXPENSE_RULES}'), true);
 assert.equal(expenseHome.includes('Access locked'), true);

@@ -227,6 +227,7 @@ export interface ErrorRow {
   status: 'open' | 'resolved';
   created_at: string;
   resolved_at: string | null;
+  occurrence_count?: number;
 }
 
 // ---------------------------------------------------------------------------

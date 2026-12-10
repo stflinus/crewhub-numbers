@@ -73,6 +73,8 @@ assert.equal(
   'ready',
 );
 assert.equal(interpretDeals([{ ...repRow, confirmed_status: 'paid_in_full' }], 'ids').status, 'ready');
+assert.equal(interpretDeals([{ ...repRow, booking_id: '' }], 'ids').status, 'ready');
+assert.equal(interpretDeals([{ ...repRow, booking_id: null }], 'ids').status, 'invalid');
 assert.equal(
   interpretDealStatus(
     [{ deal_id: repRow.deal_id, confirmed_status: 'paid_in_full' }],
@@ -712,8 +714,8 @@ assert.equal(dealList.includes('apply_tour_import'), false);
 assert.equal(dealList.includes('DealNotes'), true);
 assert.equal(dealList.includes('DealStatusControl'), true);
 assert.equal(dealList.includes("source === 'all-deals'"), true);
-assert.equal(dealList.includes('does not need approval'), true);
-assert.equal(dealList.includes('Only support and admin can change a deal'), true);
+assert.equal(dealList.includes('does not need approval'), false);
+assert.equal(dealList.includes('Only support and admin can change a deal'), false);
 assert.equal(dealList.includes('Payment and cancellation changes are not available'), false);
 assert.equal(dealList.includes('Location'), true);
 assert.equal(dealList.includes('Appointment time'), true);
@@ -815,7 +817,7 @@ assert.equal(filtersUi.includes('Call-center team'), false);
 assert.equal(filtersUi.includes('No call-center team'), false);
 assert.equal(filtersUi.includes('Show'), true);
 assert.equal(filtersUi.includes('Rep'), true);
-assert.equal(filtersUi.includes('Capitalization variants are one rep.'), true);
+assert.equal(filtersUi.includes('Capitalization variants are one rep.'), false);
 assert.equal(filterLogic.includes('isRepName'), true);
 assert.equal(filterLogic.includes('repNameKey'), true);
 assert.equal(filterLogic.includes('repDisplayName'), true);
@@ -1199,14 +1201,14 @@ assert.equal(webDealLoad.includes("rpc('deal_notes'"), true);
 assert.equal(webDeals.includes('repDisplayName'), true);
 assert.equal(webDeals.includes('isRepName'), true);
 assert.equal(webApp.includes("path=\"deals\""), true);
-assert.equal(webApp.includes("<Only roles={['admin', 'support']}><Deals /></Only>"), true);
-assert.equal(webDeals.includes("allows(me?.roles ?? [], 'directory.legal_names') ? 'names' : 'ids'"), true);
+assert.equal(webApp.includes("<Only roles={['admin', 'support', 'team_lead']}><Deals /></Only>"), true);
+assert.equal(webDeals.includes("allows(roles, 'directory.legal_names') ? 'names' : 'ids'"), true);
 assert.equal(webDealLoad.includes('interpretDeals(data, view, \'full\')'), true);
 assert.equal(dealList.includes('Import written deals'), true);
 assert.equal(webDeals.includes('setSelectedId(deal.dealId)'), true);
-assert.equal(webDeals.includes('{deal.bookingId}'), true);
+assert.equal(webDeals.includes("deal.bookingId === '' ? 'No booking ID' : deal.bookingId"), true);
 assert.equal(webDeals.includes('<Modal'), true);
-assert.equal(webDeals.includes('title={deal.bookingId}'), true);
+assert.equal(webDeals.includes("title={deal.bookingId === '' ? 'No booking ID' : deal.bookingId}"), true);
 assert.equal(webDeals.includes('aria-label="Office status"'), true);
 assert.equal(webDeals.includes('aria-label="Deal note"'), true);
 assert.equal(webDeals.includes('updateDealStatus(deal.dealId, next)'), true);
@@ -1243,6 +1245,7 @@ assert.equal(formatUsdCents(120050), '$1,200.50');
 
 // Office corrections: draft validation.
 const goodDraft: DealCorrectionDraft = {
+  bookingId: 'C61118ST21',
   showCode: 'POP',
   popNqReason: 'Seen before',
   salePrice: '1200.00',
@@ -1250,6 +1253,9 @@ const goodDraft: DealCorrectionDraft = {
   changeReason: 'Manifest had the wrong rep.',
 };
 assert.equal(validateDealCorrectionDraft(goodDraft), null);
+assert.equal(validateDealCorrectionDraft({ ...goodDraft, bookingId: '' }), null);
+assert.equal(validateDealCorrectionDraft({ ...goodDraft, bookingId: '  fixed-id  ' }), null);
+assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, bookingId: 'x'.repeat(201) }), null);
 assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, showCode: 'MAYBE' as 'YES' }), null);
 assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, salePrice: '0.00' }), null);
 assert.notEqual(validateDealCorrectionDraft({ ...goodDraft, salePrice: 'abc' }), null);
@@ -1278,6 +1284,7 @@ if (correctionDeal.status === 'ready') {
     const draftValues = draftFromDeal(first);
     assert.equal(draftValues.changeReason, '');
     assert.equal(draftValues.showCode, 'YES');
+    assert.equal(draftValues.bookingId, first.bookingId);
   }
 }
 
@@ -1296,10 +1303,11 @@ const overlaySnapshot = {
   ],
 } as unknown as SavedReportSnapshot;
 const overlaid = applyOfficeCorrectionsToSnapshot(overlaySnapshot, [{
-  spreadsheetId: 'sheet-aaaaaaaa', sheetId: 1, bookingId: 'B-1', showCode: 'NQ', popNqReason: 'No show',
+  spreadsheetId: 'sheet-aaaaaaaa', sheetId: 1, bookingId: 'FIXED-1', matchBookingId: 'B-1', showCode: 'NQ', popNqReason: 'No show',
   salePrice: '250.00', salesmanText: 'New Rep',
 }]);
 assert.equal(overlaid.shows[0]?.entries[0]?.showCode, 'NQ');
+assert.equal(overlaid.shows[0]?.entries[0]?.bookingId, 'FIXED-1');
 assert.equal(overlaid.shows[0]?.entries[0]?.salePrice, '250.00');
 assert.equal(overlaid.shows[0]?.entries[0]?.salesman, 'New Rep');
 assert.equal(overlaid.shows[0]?.entries[0]?.popNqReason, 'No show');
@@ -1307,6 +1315,12 @@ assert.equal(overlaid.shows[0]?.entries[1]?.showCode, 'YES');
 assert.equal(overlaid.shows[1]?.entries[0]?.showCode, 'YES');
 assert.equal(overlaySnapshot.shows[0]?.entries[0]?.showCode, 'YES');
 assert.equal(applyOfficeCorrectionsToSnapshot(overlaySnapshot, []), overlaySnapshot);
+const blankIdOverlay = applyOfficeCorrectionsToSnapshot(overlaySnapshot, [{
+  spreadsheetId: 'sheet-aaaaaaaa', sheetId: 1, bookingId: '', matchBookingId: 'B-1', showCode: 'YES', popNqReason: '',
+  salePrice: '100.00', salesmanText: 'Old Rep',
+}]);
+assert.equal(blankIdOverlay.shows[0]?.entries[0]?.bookingId, '');
+assert.equal(blankIdOverlay.shows[0]?.entries[0]?.salePrice, '100.00');
 
 // Office corrections: UI wiring.
 const webCorrectionLoad = fs.readFileSync(new URL('../../../../web/src/lib/load-deal-corrections.ts', import.meta.url), 'utf8');
@@ -1315,9 +1329,20 @@ const correctionEditor = fs.readFileSync(new URL('../components/deal-correction-
 const webReports = fs.readFileSync(new URL('../../../../web/src/pages/Reports.tsx', import.meta.url), 'utf8');
 const nativeReport = fs.readFileSync(new URL('../components/show-report.tsx', import.meta.url), 'utf8');
 assert.equal(webCorrectionLoad.includes("rpc('save_deal_office_correction'"), true);
+assert.equal(webCorrectionLoad.includes('next_booking_id'), true);
+assert.equal(webCorrectionLoad.includes('match_booking_id'), true);
 assert.equal(appCorrectionLoad.includes("rpc('save_deal_office_correction'"), true);
+assert.equal(appCorrectionLoad.includes('next_booking_id'), true);
+assert.equal(appCorrectionLoad.includes('match_booking_id'), true);
+const bookingIdMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261209140000_deal_booking_id_correction.sql', import.meta.url), 'utf8');
+assert.equal(bookingIdMigration.includes('tours_booking_id_unique'), true);
+assert.equal(bookingIdMigration.includes('find_tour_for_manifest_booking'), true);
+assert.equal(bookingIdMigration.includes('new.booking_id := old.booking_id'), true);
+assert.equal(bookingIdMigration.includes('other.booking_id = v_booking'), true);
+assert.equal(bookingIdMigration.includes('correction.manifest_booking_id = p_booking'), true);
 assert.equal(appCorrectionLoad.includes("rpc('active_deal_office_corrections')"), true);
 assert.equal(webDeals.includes('saveDealOfficeCorrection(deal.dealId, draft)'), true);
+assert.equal(webDeals.includes('aria-label="Booking ID"'), true);
 assert.equal(webDeals.includes('aria-label="Tour classification"'), true);
 assert.equal(webDeals.includes('TOUR_SHOW_CODES.map'), true);
 assert.equal(webDeals.includes('equalSaleShares'), true);
@@ -1329,12 +1354,42 @@ assert.equal(webDeals.includes('correctionApprovalLabel(deal.correctionStatus)')
 assert.equal(webDeals.includes("hasRole(me, 'final_approver')"), true);
 assert.equal(webDeals.includes('firstApproveDealCorrection'), true);
 assert.equal(webDeals.includes('finalApproveDealCorrection'), true);
+assert.equal(webDeals.includes('teamLeadApproveDealCorrection'), true);
+assert.equal(webDeals.includes('requestDealCorrectionChanges'), true);
+assert.equal(webDeals.includes('loadTeamDeals'), true);
+assert.equal(webDeals.includes('Approve as team lead'), true);
+assert.equal(webDeals.includes("deal.correctionStatus === 'team_lead_approved' && isFinalApprover"), true);
 assert.equal(webDeals.includes('aria-label="Office status"'), true);
 assert.equal(dealList.includes('DealCorrectionEditor'), true);
 assert.equal(dealList.includes("source === 'all-deals'\n                  ? { view: peopleView"), true);
+assert.equal(dealList.includes('TeamLeadCorrectionActions'), true);
+assert.equal(dealList.includes("source === 'team-deals' ? { onChanged: refreshDeals }"), true);
 assert.equal(correctionEditor.includes('saveDealOfficeCorrection(deal.dealId, draft)'), true);
+assert.equal(correctionEditor.includes('accessibilityLabel="Booking ID"'), true);
 assert.equal(correctionEditor.includes('equalSaleShares'), true);
-assert.equal(correctionEditor.includes("deal.correctionStatus === 'first_approved' && isFinalApprover"), true);
+assert.equal(correctionEditor.includes("deal.correctionStatus === 'team_lead_approved' && isFinalApprover"), true);
+assert.equal(dealList.includes('No booking ID'), true);
+const teamLeadActions = fs.readFileSync(new URL('../components/team-lead-correction-actions.tsx', import.meta.url), 'utf8');
+assert.equal(teamLeadActions.includes('teamLeadApproveDealCorrection'), true);
+assert.equal(teamLeadActions.includes('requestDealCorrectionChanges'), true);
+assert.equal(teamLeadActions.includes("deal.correctionStatus !== 'first_approved'"), true);
+assert.equal(webCorrectionLoad.includes("'team_lead_approve_deal_correction'"), true);
+assert.equal(appCorrectionLoad.includes("'team_lead_approve_deal_correction'"), true);
+assert.equal(webCorrectionLoad.includes("rpc('request_deal_correction_changes'"), true);
+assert.equal(appCorrectionLoad.includes("rpc('request_deal_correction_changes'"), true);
+assert.equal(correctionApprovalLabel('first_approved'), 'First approved. Waiting for team lead review.');
+assert.equal(correctionApprovalLabel('team_lead_approved'), 'Team lead approved. Waiting for Mike’s final approval.');
+const teamLeadMigration = fs.readFileSync(
+  new URL('../../../../supabase/migrations/20261209190000_deal_correction_team_lead_approval.sql', import.meta.url),
+  'utf8',
+);
+assert.equal(teamLeadMigration.includes('notify_deal_correction_team_leads'), true);
+assert.equal(teamLeadMigration.includes('auto_team_lead_approve_deal_corrections'), true);
+assert.equal(teamLeadMigration.includes("interval '24 hours'"), true);
+assert.equal(teamLeadMigration.includes('auto_team_lead_approved'), true);
+assert.equal(teamLeadMigration.includes("approval_status is distinct from 'team_lead_approved'"), true);
+assert.equal(teamLeadMigration.includes('crewhub-deal-correction-team-lead-auto'), true);
+assert.equal(teamLeadMigration.includes("'/team-deals'"), true);
 assert.equal(webReports.includes('applyOfficeCorrectionsToSnapshot'), true);
 assert.equal(webReports.includes('loadActiveDealOfficeCorrections'), true);
 assert.equal(nativeReport.includes('applyOfficeCorrectionsToSnapshot'), true);

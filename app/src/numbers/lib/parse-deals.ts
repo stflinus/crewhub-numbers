@@ -10,7 +10,11 @@ export type AssigneeRef = {
   sourceName: string | null;
 };
 
-export type DealCorrectionStatus = 'pending_reapproval' | 'first_approved' | 'final_approved';
+export type DealCorrectionStatus =
+  | 'pending_reapproval'
+  | 'first_approved'
+  | 'team_lead_approved'
+  | 'final_approved';
 
 export type DealRow = {
   dealId: string;
@@ -180,7 +184,7 @@ export function interpretDeals(
     const assigneeIds = textValue(row.assignee_ids)?.trim();
     if (
       !dealId ||
-      !bookingId ||
+      bookingId === undefined ||
       !showName ||
       showCode === undefined ||
       clientGivenName === undefined ||
@@ -234,12 +238,36 @@ export function interpretDeals(
         || 'assignee_list' in row
         || 'pop_nq_reason' in row
         || 'manifest_show_code' in row
-        || 'correction_status' in row
       ) {
         return { status: 'invalid' };
       }
       roadTeamList = null;
       assignees = [];
+      const storedCorrection = row.correction_status;
+      const storedChangeReason = row.correction_change_reason;
+      if (
+        !(
+          storedCorrection === undefined
+          || storedCorrection === null
+          || storedCorrection === 'pending_reapproval'
+          || storedCorrection === 'first_approved'
+          || storedCorrection === 'team_lead_approved'
+          || storedCorrection === 'final_approved'
+        )
+        || !(storedChangeReason === undefined || storedChangeReason === null || typeof storedChangeReason === 'string')
+      ) {
+        return { status: 'invalid' };
+      }
+      if (storedCorrection === undefined || storedCorrection === null) {
+        correctionStatus = null;
+        correctionChangeReason = null;
+      } else {
+        if (typeof storedChangeReason !== 'string' || storedChangeReason.trim() === '') {
+          return { status: 'invalid' };
+        }
+        correctionStatus = storedCorrection;
+        correctionChangeReason = storedChangeReason;
+      }
     } else {
       const locationText = textValue(row.location_text);
       const appointment = textValue(row.appointment_time);
@@ -285,7 +313,13 @@ export function interpretDeals(
         || !manifestSale
         || !/^\d+\.\d{2}$/.test(manifestSale)
         || Number(manifestSale) <= 0
-        || !(storedCorrection === null || storedCorrection === 'pending_reapproval' || storedCorrection === 'first_approved' || storedCorrection === 'final_approved')
+        || !(
+          storedCorrection === null
+          || storedCorrection === 'pending_reapproval'
+          || storedCorrection === 'first_approved'
+          || storedCorrection === 'team_lead_approved'
+          || storedCorrection === 'final_approved'
+        )
         || !(storedChangeReason === null || typeof storedChangeReason === 'string')
       ) {
         return { status: 'invalid' };

@@ -69,7 +69,7 @@ export function DealNoteBoard() {
         state.rows.map((deal) => (
           <View key={deal.dealId} style={styles.deal}>
             <Text style={styles.show}>{deal.showName}</Text>
-            <Text style={styles.booking}>Booking ID {deal.bookingId}</Text>
+            <Text style={styles.booking}>{deal.bookingId === '' ? 'No booking ID' : `Booking ID ${deal.bookingId}`}</Text>
             <Text style={styles.detail}>Deal status: {dealStatusLabel(deal.confirmedStatus)}</Text>
             <DealNotes dealId={deal.dealId} />
           </View>

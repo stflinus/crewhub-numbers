@@ -31,6 +31,7 @@ import {
   TOUR_REASON_NOT_STORED,
   unavailableReportMetrics,
   UNSPECIFIED_TOUR_REASON,
+  groupReportExceptions,
   teamLeadName,
   type ConfirmedRoadTeam,
 } from '../lib/show-report.ts';
@@ -250,7 +251,11 @@ assert.equal(incomplete.exceptions.some((exception) => exception.reason.includes
 
 const reportUi = fs.readFileSync(new URL('../components/show-report.tsx', import.meta.url), 'utf8');
 assert.equal(reportUi.includes('Demo: written deals counted as paid.'), false);
-assert.equal(reportUi.includes('CONFIRMED_PAID_NOTE'), true);
+assert.equal(reportUi.includes('CONFIRMED_PAID_NOTE'), false);
+assert.equal(reportUi.includes('loaded show'), true);
+assert.equal(reportUi.includes('includedShows.join'), false);
+assert.equal(reportUi.includes('groupReportExceptions'), true);
+assert.equal(unavailableReportMetrics.some((metric) => metric.name === 'Presenter'), false);
 assert.equal(reportUi.includes('Testing assumption'), false);
 assert.equal(reportUi.includes('Office statuses are not changed'), false);
 assert.equal(reportUi.includes('Selected group'), false);
@@ -263,7 +268,7 @@ assert.equal(selectionTitle('FL 11/18-11/19', null, 'North Road'), 'North Road �
 assert.equal(selectionTitle('FL 11/18-11/19', 'Shane', 'North Road'), 'Shane — North Road — FL 11/18-11/19');
 const reportMath = fs.readFileSync(new URL('../lib/show-report.ts', import.meta.url), 'utf8');
 assert.equal(reportMath.includes('Cancellation percentage'), true);
-assert.equal(reportMath.includes('unexplained mr flag'), true);
+assert.equal(fs.readFileSync(new URL('../docs/business-rules.md', import.meta.url), 'utf8').includes('unexplained `mr` flag'), true);
 assert.equal(reportUi.includes('callCenterTeam'), false);
 assert.equal(reportUi.includes('client_email'), false);
 const reportScreen = fs.readFileSync(new URL('../app/(app)/reports.tsx', import.meta.url), 'utf8');
@@ -356,7 +361,8 @@ const missingLead = buildShowReport({
 assert.deepEqual(missingLead.selected.tours, { n: 8, d: 1 });
 assert.equal(missingLead.reconciliation.tours, 10);
 assert.equal(missingLead.reconciliation.salesCents, 1788447);
-assert.equal(missingLead.exceptions.some((exception) => exception.reason.includes('E12 is not in this read')), true);
+assert.equal(missingLead.exceptions.some((exception) => exception.reason.includes('E12')), false);
+assert.equal(missingLead.exceptions.some((exception) => exception.reason.includes('Team lead')), false);
 
 const ambiguousLead = buildShowReport({
   records: leadRows.slice(0, 10),
@@ -369,6 +375,7 @@ const ambiguousLead = buildShowReport({
 });
 assert.deepEqual(ambiguousLead.selected.tours, { n: 8, d: 1 });
 assert.equal(ambiguousLead.exceptions.some((exception) => exception.reason.includes('does not name one lead')), true);
+assert.equal(ambiguousLead.exceptions.some((exception) => exception.reason.includes('E12')), false);
 assert.equal(reportMath.includes('employee_roles'), false);
 assert.equal(reportMath.includes("'Shane'"), false);
 assert.equal(reportUi.includes('not grant an account role'), false);
@@ -407,7 +414,8 @@ assert.equal(olderReport.reconciliation.tours, 10);
 assert.equal(olderReport.reconciliation.deals, 3);
 assert.equal(olderReport.reconciliation.salesCents, 1788447);
 assert.equal(olderReport.reps.find((rep) => rep.name === 'Shane')?.tours.n, 8);
-assert.equal(olderReport.exceptions.some((exception) => exception.reason.includes('not in this read')), true);
+assert.equal(olderReport.exceptions.some((exception) => exception.reason.includes('E12')), false);
+assert.equal(olderReport.exceptions.some((exception) => exception.reason.includes('Team lead')), false);
 
 const omittedLeadReport = buildShowReport({
   records: leadRows.slice(0, 10),
@@ -421,7 +429,8 @@ const omittedLeadReport = buildShowReport({
 assert.equal(omittedLeadReport.reconciliation.tours, 10);
 assert.equal(omittedLeadReport.reconciliation.deals, 3);
 assert.equal(omittedLeadReport.reconciliation.salesCents, 1788447);
-assert.equal(omittedLeadReport.exceptions.some((exception) => exception.reason.includes('not in this read')), true);
+assert.equal(omittedLeadReport.exceptions.some((exception) => exception.reason.includes('E12')), false);
+assert.equal(omittedLeadReport.exceptions.some((exception) => exception.reason.includes('Team lead')), false);
 
 const newBody = { ...olderBody, teamLeadCell: 'Shane' };
 const newPreview = interpretManifestPreview(newBody);
@@ -950,7 +959,11 @@ assert.equal(reportUi.includes('YES %'), true);
 assert.equal(reportUi.includes('POP %'), true);
 assert.equal(reportUi.includes('NQ %'), true);
 assert.equal(reportUi.includes('Purchase %'), true);
-assert.equal(reportUi.includes('Unavailable. No shown tours.'), true);
+assert.equal(reportUi.includes('UNAVAILABLE_VALUE'), true);
+assert.equal(reportUi.includes('Amount collected'), true);
+assert.equal(reportUi.includes('Data exceptions'), false);
+assert.equal(reportUi.includes('setPaymentMessage'), false);
+assert.equal(reportUi.includes('logQuietError'), true);
 
 assert.equal(isRepName('Taylor'), true);
 assert.equal(isRepName('Taylor W'), true);
@@ -968,6 +981,26 @@ assert.equal(isRepName('W'), false);
 assert.equal(isRepName('K'), false);
 assert.equal(readSalesmanTokens('Shane / Roger').problem, null);
 assert.equal(readSalesmanTokens('').problem, 'blank');
+assert.deepEqual(readSalesmanTokens('Scott and Andrew').tokens, ['Scott', 'Andrew']);
+assert.deepEqual(readSalesmanTokens('Tabatha, Kolsen, Taylor').tokens, ['Tabatha', 'Kolsen', 'Taylor']);
+assert.deepEqual(readSalesmanTokens('Taylor and Taylor W').tokens, ['Taylor', 'Taylor W']);
+assert.equal(readSalesmanTokens('Taylor W').tokens.join('|'), 'Taylor W');
+const blankPurchase = buildShowReport({
+  records: [
+    record({ sourceRow: 2, bookingId: 'P-1', showCode: 'YES', salesman: 'Shane', salePrice: '' }),
+    record({ sourceRow: 3, bookingId: 'P-2', showCode: 'POP', salesman: 'Shane', salePrice: 'abc' }),
+  ],
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: { gridRows: 10, gridColumns: 28, requestedRows: 10, requestedColumns: 28, requestedRange: 'A1:AB10', complete: true },
+});
+assert.equal(blankPurchase.reconciliation.tours, 2);
+assert.equal(blankPurchase.reconciliation.deals, 0);
+assert.equal(blankPurchase.exceptions.some((exception) => exception.reason.includes('sale amount') && exception.bookingId === 'P-1'), false);
+assert.equal(blankPurchase.exceptions.some((exception) => exception.reason.includes('sale amount') && exception.bookingId === 'P-2'), true);
+assert.equal(groupReportExceptions(blankPurchase.exceptions).every((group) => group.count >= 1), true);
 
 const nameCoverage = {
   gridRows: 40,
@@ -1225,7 +1258,7 @@ newerHeader[9][17] = 'Shane';
 newerHeader[11][4] = 'Shane';
 const newerRead = readShowHeaderRoles(newerHeader);
 assert.equal(newerRead.presenterName, 'Shane');
-assert.equal(newerRead.directorName, 'Shane');
+assert.equal(newerRead.directorName, null);
 assert.equal(newerRead.headerNote, '');
 const olderHeader = blankHeader();
 olderHeader[8][17] = 'Location';
@@ -1233,7 +1266,7 @@ olderHeader[9][16] = 'Mike';
 olderHeader[11][4] = 'Mike';
 const olderRead = readShowHeaderRoles(olderHeader);
 assert.equal(olderRead.presenterName, 'Mike');
-assert.equal(olderRead.directorName, 'Mike');
+assert.equal(olderRead.directorName, null);
 assert.equal(olderRead.headerNote, '');
 const mismatchedHeader = blankHeader();
 mismatchedHeader[8][17] = 'Location';
@@ -1241,8 +1274,9 @@ mismatchedHeader[9][16] = 'Mike';
 mismatchedHeader[11][4] = 'Shane';
 const mismatched = readShowHeaderRoles(mismatchedHeader);
 assert.equal(mismatched.presenterName, 'Shane');
-assert.equal(mismatched.directorName, 'Shane');
-assert.equal(mismatched.headerNote.includes('use E12'), true);
+assert.equal(mismatched.directorName, null);
+assert.equal(mismatched.headerNote.includes('use E12'), false);
+assert.equal(mismatched.headerNote.includes('presenter cell'), true);
 const podiumHeader = blankHeader();
 podiumHeader[7][1] = 'Podium speaker';
 podiumHeader[7][2] = 'Shane';
@@ -1251,7 +1285,7 @@ podiumHeader[9][17] = 'Shane';
 podiumHeader[11][4] = 'Shane';
 const podium = readShowHeaderRoles(podiumHeader);
 assert.equal(podium.presenterName, 'Shane');
-assert.equal(podium.directorName, 'Shane');
+assert.equal(podium.directorName, null);
 assert.equal(podium.headerNote.includes('Podium speaker'), true);
 const blankLead = blankHeader();
 blankLead[11][4] = 'Shane / Roger';
@@ -1260,9 +1294,10 @@ assert.equal(ambiguous.presenterName, null);
 assert.equal(ambiguous.directorName, null);
 assert.equal(ambiguous.headerNote.includes('not one presenter'), true);
 const headerSource = fs.readFileSync(new URL('../supabase/functions/_shared/show-header-roles.ts', import.meta.url), 'utf8');
-const directorTodo = headerSource.indexOf('TODO: CONFIRM WITH MIKE — The director is provisionally the same person as the presenter');
-const directorAssignment = headerSource.indexOf('const directorName = lead.name');
-assert.equal(directorTodo >= 0 && directorAssignment > directorTodo, true);
+assert.equal(headerSource.includes('TODO: CONFIRM WITH MIKE'), false);
+assert.equal(headerSource.includes('const directorName = lead.name'), false);
+assert.equal(headerSource.includes('const directorName = null'), true);
+assert.equal(headerSource.includes('E12'), false);
 
 const seminarRow = {
   ...record({ sourceRow: 16, bookingId: 'B-1', showCode: 'YES', salesman: 'Shane / Roger', salePrice: '$100.00' }),
@@ -1405,6 +1440,21 @@ const numericPrice = interpretPaymentConfirmations([{
 assert.equal(numericPrice.status, 'ready');
 if (numericPrice.status === 'ready') assert.equal(numericPrice.rows[0]?.saleCents, 735476);
 assert.equal(interpretPaymentConfirmations([{ deal_id: '11111111-1111-4111-8111-111111111111' }]).status, 'invalid');
+const blankBookingPayment = interpretPaymentConfirmations([{
+  deal_id: '11111111-1111-4111-8111-111111111111',
+  spreadsheet_id: 'sheet-aaaa',
+  sheet_id: '11',
+  booking_id: '',
+  confirmed_status: 'paid_in_full',
+  sale_price: '100.00',
+  paid_in_full_at: '2026-11-20T23:00:00.000Z',
+  confirmed_by_code: 'SUP-1',
+}]);
+assert.equal(blankBookingPayment.status, 'ready');
+if (blankBookingPayment.status === 'ready') {
+  assert.equal(blankBookingPayment.rows[0]?.bookingId, '');
+  assert.equal(blankBookingPayment.rows[0]?.sheetId, 11);
+}
 
 const reportingMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261206140000_seminar_reporting.sql', import.meta.url), 'utf8');
 const cutoffAt = reportingMigration.indexOf('TODO: CONFIRM WITH MIKE');
@@ -1435,7 +1485,10 @@ const webReport = fs.readFileSync(new URL('../../../../web/src/pages/Reports.tsx
 assert.equal(webReport.includes('Canceled deals'), true);
 assert.equal(webReport.includes('Pending deals'), false);
 assert.equal(webReport.includes('YES tour reasons'), true);
-assert.equal(webReport.includes('Not in this report'), true);
+assert.equal(webReport.includes('Not in this report'), false);
+assert.equal(webReport.includes('Data exceptions'), false);
+assert.equal(webReport.includes('Amount collected'), true);
+assert.equal(webReport.includes('logQuietError'), true);
 assert.equal(reportUi.includes('Canceled deals'), true);
 assert.equal(reportUi.includes('Pending deals'), false);
 assert.equal(reportUi.includes('YES tour reasons'), true);
@@ -1615,6 +1668,85 @@ const directorFiltered = buildShowReport({
 });
 assert.equal(directorFiltered.reconciliation.canceledDeals, 0);
 assert.equal(directorFiltered.reconciliation.deals, 0);
+
+const mixedDirectorRows = [
+  {
+    ...seminarRow,
+    bookingId: 'BO-1',
+    director: 'Bo',
+    salePrice: '100.00',
+  },
+  {
+    ...seminarRow,
+    sourceRow: 21,
+    bookingId: 'WILL-1',
+    director: 'Will',
+    salePrice: '50.00',
+  },
+  {
+    ...seminarRow,
+    sourceRow: 22,
+    bookingId: 'BO-2',
+    director: 'Bo',
+    salePrice: '40.00',
+  },
+];
+const mixedDirectorHeaders = [
+  {
+    spreadsheetId: 'sheet-aaaa',
+    sheetId: 11,
+    presenterName: null,
+    directorName: null,
+    headerNote: null,
+    headerInspected: true,
+  },
+];
+const boTourReport = buildShowReport({
+  records: mixedDirectorRows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: mixedDirectorHeaders,
+  director: 'Bo',
+  officeStatus: 'ready',
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'BO-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'WILL-1', status: 'paid_in_full', saleCents: 5000, paidAt: '2026-11-20T22:00:00.000Z' },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'BO-2', status: 'paid_in_full', saleCents: 4000, paidAt: '2026-11-20T22:00:00.000Z' },
+  ],
+});
+assert.equal(boTourReport.reconciliation.tours, 2);
+assert.equal(boTourReport.reconciliation.deals, 2);
+assert.equal(boTourReport.reconciliation.salesCents, 14000);
+assert.equal(boTourReport.reconciliation.paidDeals, 2);
+assert.equal(boTourReport.reconciliation.paidSalesCents, 14000);
+const willTourReport = buildShowReport({
+  records: mixedDirectorRows,
+  mappings: [],
+  rep: null,
+  teamId: null,
+  outsideColumnRows: [],
+  coverage: null,
+  headers: mixedDirectorHeaders,
+  director: 'Will',
+  officeStatus: 'ready',
+  payments: [
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'BO-1', status: 'paid_in_full', saleCents: 10000, paidAt: '2026-11-20T22:00:00.000Z' },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'WILL-1', status: 'paid_in_full', saleCents: 5000, paidAt: '2026-11-20T22:00:00.000Z' },
+    { spreadsheetId: 'sheet-aaaa', sheetId: 11, bookingId: 'BO-2', status: 'paid_in_full', saleCents: 4000, paidAt: '2026-11-20T22:00:00.000Z' },
+  ],
+});
+assert.equal(willTourReport.reconciliation.tours, 1);
+assert.equal(willTourReport.reconciliation.deals, 1);
+assert.equal(willTourReport.reconciliation.salesCents, 5000);
+assert.equal(willTourReport.reconciliation.paidDeals, 1);
+assert.equal(willTourReport.reconciliation.paidSalesCents, 5000);
+assert.equal(
+  boTourReport.reconciliation.salesCents + willTourReport.reconciliation.salesCents,
+  19000,
+);
 
 function reasonRow(input: { sourceRow: number; bookingId: string; showCode: string; team: string; reason: string | null; presenter: string }) {
   return {

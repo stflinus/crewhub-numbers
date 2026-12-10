@@ -21,25 +21,42 @@ const messageOf = (err: unknown) => {
 export const deviceLabel = () =>
   `${Constants.expoConfig?.name ?? 'CrewHub'} app ${Constants.expoConfig?.version ?? ''} · ${Platform.OS} ${String(Platform.Version)}`;
 
+async function writeErrorLog(area: string, err: unknown, screen = '', details: Record<string, unknown> | null = null): Promise<string | null> {
+  const message = messageOf(err);
+  console.warn(`[${area}]`, err);
+  try {
+    const stack =
+      err instanceof Error && err.stack
+        ? { stack: err.stack.slice(0, 2000) }
+        : null;
+    const { data } = await supabase.rpc('log_error', {
+      p_area: `app/${area}`,
+      p_message: message,
+      p_details: details ?? stack,
+      p_user_agent: deviceLabel(),
+      p_url: screen || null,
+    });
+    return (data as string | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Records a problem on the website's Errors page (with the phone it happened on) and
  * shows the person a short message with a reference code.
  */
 export async function reportError(area: string, err: unknown, friendly = 'Something went wrong.', screen = ''): Promise<void> {
-  const message = messageOf(err);
-  console.warn(`[${area}]`, err);
-  let code: string | null = null;
-  try {
-    const { data } = await supabase.rpc('log_error', {
-      p_area: `app/${area}`,
-      p_message: message,
-      p_details: err instanceof Error && err.stack ? { stack: err.stack.slice(0, 2000) } : null,
-      p_user_agent: deviceLabel(),
-      p_url: screen || null,
-    });
-    code = (data as string | null) ?? null;
-  } catch {
-    /* logging must never throw */
-  }
-  Alert.alert(friendly, code ? `Reference code: ${code}` : message);
+  const code = await writeErrorLog(area, err, screen);
+  Alert.alert(friendly, code ? `Reference code: ${code}` : messageOf(err));
+}
+
+/** Log to Errors without interrupting the person. Recurring open rows are deduped server-side. */
+export async function logQuietError(
+  area: string,
+  err: unknown,
+  screen = '',
+  details: Record<string, unknown> | null = null,
+): Promise<void> {
+  await writeErrorLog(area, err, screen, details);
 }

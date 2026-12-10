@@ -128,7 +128,6 @@ export function DealFiltersBar({
         label="Rep"
         onChange={(rep) => onChange({ ...filters, rep })}
       />
-      <Text style={styles.hint}>Capitalization variants are one rep. Notes stay out of this list.</Text>
       {filtersAreClear(filters) ? null : (
         <Pressable
           accessibilityLabel="Clear filters"

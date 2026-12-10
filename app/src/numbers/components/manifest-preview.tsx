@@ -67,9 +67,6 @@ export function ManifestPreview() {
   }
   return (
     <ScrollView contentContainerStyle={styles.list}>
-      <Text style={styles.intro}>
-        Development summary of FL 11/18-11/19. This read does not import rows or change deals.
-      </Text>
       <Text style={styles.heading}>Row counts</Text>
       {countLines.map(([key, label]) => (
         <Text key={key} style={styles.line}>
@@ -77,7 +74,6 @@ export function ManifestPreview() {
         </Text>
       ))}
       <Text style={styles.heading}>Salesman tokens</Text>
-      <Text style={styles.note}>YES, POP, and NQ rows.</Text>
       {state.tokens.length === 0 ? (
         <Text style={styles.line}>No salesman tokens were found.</Text>
       ) : (

@@ -352,12 +352,14 @@ function harness(options: {
         authorization,
         supabaseUrl: 'https://example.supabase.co',
         supabaseAnonKey: 'anon-key',
+        serviceRoleKey: 'service-role-key',
         serviceAccountJson: serviceAccountJson === undefined ? JSON.stringify({ client_email: 'preview@example.com', private_key: pem }) : serviceAccountJson,
         fetchImpl,
         log(stage: PreviewLogStage, summary?: string) {
           logs.push(summary ? `${stage} ${summary}` : stage);
         },
         nowMs: 1_700_000_000_000,
+        manifestSource: 'google',
       });
     },
   };
@@ -641,7 +643,7 @@ assert.equal(previewUi.includes('attendedSalesmanTokens'), true);
 assert.equal(previewUi.includes('loadManifestPreview'), true);
 assert.equal(previewUi.includes('Row counts'), true);
 assert.equal(previewUi.includes('Salesman tokens'), true);
-assert.equal(previewUi.includes('YES, POP, and NQ'), true);
+assert.equal(previewUi.includes('YES, POP, and NQ'), false);
 assert.equal(previewUi.includes('apply_tour_import'), false);
 for (const contactLabel of ['Email', 'Cell', 'firstName', 'lastName', 'bookingId', 'Location', 'Caller']) {
   assert.equal(previewUi.includes(contactLabel), false);
@@ -757,6 +759,7 @@ function saveHarness(values: unknown, roles: readonly string[] = ['admin']) {
         supabaseAnonKey: 'anon-key',
         serviceRoleKey: 'service-role-key',
         serviceAccountJson: JSON.stringify({ client_email: 'preview@example.com', private_key: pem }),
+        manifestSource: 'google',
         fetchImpl,
         log() {},
         nowMs: 1_700_000_000_000,
@@ -883,6 +886,7 @@ function importHarness(florida: unknown, texas: unknown, roles: readonly string[
         fetchImpl,
         log() {},
         nowMs: 1_700_000_000_000,
+        manifestSource: 'google',
       });
     },
   };
@@ -1060,6 +1064,7 @@ function failedReadHarness() {
         fetchImpl,
         log() {},
         nowMs: 1_700_000_000_000,
+        manifestSource: 'google',
       });
     },
   };
@@ -1141,9 +1146,29 @@ const reasonMerge = mergeLockedManifestShows(
 assert.deepEqual(
   reasonMerge[0]?.records.map((record) => [record.bookingId, record.salePrice, record.popNqReason]),
   [
-    ['KEEP', '10.00', null],
+    ['KEEP', '10.00', 'New reason'],
     ['NEW', '5.00', 'Spouse'],
   ],
+);
+const reasonKeep = mergeLockedManifestShows(
+  [
+    {
+      sheetId: 11,
+      counts: { records: 1 },
+      records: [{ bookingId: 'KEEP', salePrice: '20.00', popNqReason: 'Fresh' }],
+    },
+  ],
+  [
+    {
+      sheetId: 11,
+      counts: { records: 1 },
+      records: [{ bookingId: 'KEEP', salePrice: '10.00', popNqReason: 'Locked' }],
+    },
+  ],
+);
+assert.deepEqual(
+  reasonKeep[0]?.records.map((record) => [record.bookingId, record.salePrice, record.popNqReason]),
+  [['KEEP', '10.00', 'Locked']],
 );
 const reasonPayload = reportSnapshotPayload({
   shows: [

@@ -1,4 +1,6 @@
+import { chicagoCivilDate } from '@crewhub/lib/expense-week.ts';
 import { fetchGoogleAccessToken, readServiceAccount } from './google-access-token.ts';
+import { summarizeDevelopmentMaster, type DevelopmentMasterPerformance } from './development-master-report.ts';
 import {
   manifestMetadataUrl,
   manifestValuesUrl,
@@ -21,6 +23,17 @@ import {
   type ManifestGridPreview,
   type ManifestSheetInspection,
 } from './parse-manifest-sheet.ts';
+import {
+  DEVELOPMENT_MASTER_SHEET_ID,
+  DEVELOPMENT_MASTER_SPREADSHEET_ID,
+  DEVELOPMENT_MASTER_TAB,
+  developmentMasterCoverage,
+  developmentMasterMetadataUrl,
+  developmentMasterSheetFromMetadata,
+  developmentMasterValuesUrl,
+  parseDevelopmentMasterSheet,
+  type DevelopmentMasterShow,
+} from './development-master-sheet.ts';
 
 export type PreviewLogStage =
   | 'method-not-allowed'
@@ -40,6 +53,7 @@ export type PreviewLogStage =
   | 'manifest-import-failed'
   | 'sync-in-progress'
   | 'master-read-failed'
+  | 'development-read-only'
   | 'failed'
   | 'ready';
 
@@ -69,7 +83,7 @@ export type MissingManifestShow = {
 };
 
 export type ManifestPreviewSuccess = {
-  spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
+  spreadsheetId: string;
   tab: string;
   sheetId: number;
   range: string;
@@ -112,6 +126,27 @@ export type ManifestSyncSuccess = {
   incomplete: boolean;
 };
 
+/** Read-only development Master tab. It does not import deals or replace a report snapshot. */
+export type DevelopmentMasterPreviewSuccess = {
+  readOnly: true;
+  spreadsheetId: typeof DEVELOPMENT_MASTER_SPREADSHEET_ID;
+  tab: typeof DEVELOPMENT_MASTER_TAB;
+  sheetId: typeof DEVELOPMENT_MASTER_SHEET_ID;
+  range: string;
+  coverage: TabCoverage;
+  shows: ManifestShowRead[];
+  missingShows: MissingManifestShow[];
+  rowExceptions: ManifestRowException[];
+  missingFields: readonly { field: string; reason: string }[];
+  unmappedColumns: string[];
+  headerMismatches: string[];
+  duplicateClientIds: number;
+  writtenDealCount: number;
+  writtenSaleCents: number;
+  blankShowCodes: { tab: string; sheetId: number; count: number }[];
+  performance: DevelopmentMasterPerformance;
+};
+
 export type ManifestPreviewResult = {
   status: number;
   body:
@@ -119,11 +154,12 @@ export type ManifestPreviewResult = {
     | ManifestPreviewSuccess
     | ManifestPaySaveSuccess
     | ManifestImportSuccess
-    | ManifestSyncSuccess;
+    | ManifestSyncSuccess
+    | DevelopmentMasterPreviewSuccess;
 };
 
 export type ManifestPaySave = {
-  spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
+  spreadsheetId: string;
   sheetId: number;
   showName: string;
   bookingId: string;
@@ -157,19 +193,30 @@ type ManifestRead = {
   nowMs?: number;
   scheduler?: boolean;
   /**
-   * Where the report sync and deal import read bookings. 'master' reads the master_manifest
-   * table filled by the CrewHub Master Manifest sheet (every rep). 'google' reads the single
-   * cloned spreadsheet. Preview and pay inputs always read Google.
+   * Where sync, import, preview, and pay inputs read bookings. 'master' reads the
+   * master_manifest table. 'google' reads the cloned spreadsheet. 'development-master'
+   * fills master_manifest from the Google Master tab on sync/import, then uses master.
    */
-  manifestSource?: 'google' | 'master';
+  manifestSource?: 'google' | 'master' | 'development-master';
 };
 
+export type ManifestSource = 'google' | 'master' | 'development-master';
+
 /**
- * Sync and deal import read master_manifest by default. Set MANIFEST_SOURCE=google
- * to fall back to the single cloned spreadsheet. Preview and pay inputs always use Google.
+ * Sync, import, preview, and pay inputs read master_manifest by default. Set
+ * MANIFEST_SOURCE=google only to fall back to the cloned spreadsheet. Set
+ * MANIFEST_SOURCE=development-master so sync/import refill master_manifest from
+ * the Google Master tab, then continue on the master path.
  */
-export function manifestSourceFromEnv(value: string | undefined): 'google' | 'master' {
-  return value?.trim().toLowerCase() === 'google' ? 'google' : 'master';
+export function manifestSourceFromEnv(value: string | undefined): ManifestSource {
+  const normalized = value?.trim().toLowerCase() ?? '';
+  if (normalized === 'google') {
+    return 'google';
+  }
+  if (normalized === 'development-master' || normalized === 'development_master') {
+    return 'development-master';
+  }
+  return 'master';
 }
 
 export function cronSecretMatches(provided: string | null, expected: string | null): boolean {
@@ -183,8 +230,12 @@ export function cronSecretMatches(provided: string | null, expected: string | nu
   return mismatch === 0;
 }
 
-function failure(status: number, error: string): ManifestPreviewResult {
-  return { status, body: { error } };
+function failure(
+  status: number,
+  error: string,
+  extra?: Record<string, unknown>,
+): ManifestPreviewResult {
+  return { status, body: extra ? { error, ...extra } : { error } };
 }
 
 export function manifestPreviewCorsHeaders(): Headers {
@@ -436,6 +487,10 @@ function flag(value: unknown): boolean | null | undefined {
   return undefined;
 }
 
+function isManifestSpreadsheetId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(value);
+}
+
 /** The browser may send only the source identity, booking ID, deed counts, and payment flags. */
 export function readManifestPaySave(
   body: unknown,
@@ -448,19 +503,22 @@ export function readManifestPaySave(
   if (keys.length !== manifestPaySaveKeys.length || manifestPaySaveKeys.some((key) => !keys.includes(key))) {
     return { ok: false };
   }
+  const spreadsheetId = record.spreadsheetId;
   const sheetId = record.sheetId;
-  const bookingId = typeof record.bookingId === 'string' ? record.bookingId.trim() : '';
+  const bookingId = typeof record.bookingId === 'string' ? record.bookingId.trim() : null;
   const showName = typeof record.showName === 'string' ? record.showName.trim() : '';
   const paidOffCount = wholeCount(record.paidOffCount);
   const mortgagedCount = wholeCount(record.mortgagedCount);
   const card = flag(record.creditCardPreauthorization);
   const overnight = flag(record.checkOvernightedBeforeFriday);
   const clearance = flag(record.rescissionCleared);
-  const verified = VERIFIED_MANIFEST_SHOWS.find((show) => show.sheetId === sheetId && show.title === showName);
   if (
-    record.spreadsheetId !== MANIFEST_SPREADSHEET_ID ||
-    !verified ||
-    bookingId === '' ||
+    !isManifestSpreadsheetId(spreadsheetId) ||
+    typeof sheetId !== 'number' ||
+    !Number.isInteger(sheetId) ||
+    sheetId < 0 ||
+    showName === '' ||
+    bookingId === null ||
     paidOffCount === null ||
     mortgagedCount === null ||
     card === undefined ||
@@ -469,12 +527,36 @@ export function readManifestPaySave(
   ) {
     return { ok: false };
   }
+  // Cloned catalog stays tightly checked. Master uses sheet id + show name from the filled table.
+  if (spreadsheetId === MANIFEST_SPREADSHEET_ID) {
+    const verified = VERIFIED_MANIFEST_SHOWS.find((show) => show.sheetId === sheetId && show.title === showName);
+    if (!verified || bookingId === '') {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      save: {
+        spreadsheetId: MANIFEST_SPREADSHEET_ID,
+        sheetId: verified.sheetId,
+        showName: verified.title,
+        bookingId,
+        paidOffCount,
+        mortgagedCount,
+        creditCardPreauthorization: card,
+        checkOvernightedBeforeFriday: overnight,
+        rescissionCleared: clearance,
+      },
+    };
+  }
+  if (spreadsheetId !== DEVELOPMENT_MASTER_SPREADSHEET_ID) {
+    return { ok: false };
+  }
   return {
     ok: true,
     save: {
-      spreadsheetId: MANIFEST_SPREADSHEET_ID,
-      sheetId: verified.sheetId,
-      showName: verified.title,
+      spreadsheetId,
+      sheetId,
+      showName,
       bookingId,
       paidOffCount,
       mortgagedCount,
@@ -548,9 +630,17 @@ export function readManifestSyncAction(body: unknown): boolean {
   return Object.keys(record).length === 1 && record.action === 'sync-report-snapshot';
 }
 
+export function readDevelopmentMasterPreviewAction(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return false;
+  }
+  const record = body as Record<string, unknown>;
+  return Object.keys(record).length === 1 && record.action === 'preview-development-master';
+}
+
 export function classifyManifestBody(
   bodyText: string,
-): { status: 'preview' } | { status: 'save'; body: unknown } | { status: 'import' } | { status: 'sync' } | { status: 'invalid' } {
+): { status: 'preview' } | { status: 'save'; body: unknown } | { status: 'import' } | { status: 'sync' } | { status: 'development-preview' } | { status: 'invalid' } {
   const trimmed = bodyText.trim();
   if (trimmed === '' || trimmed === '{}') {
     return { status: 'preview' };
@@ -559,6 +649,9 @@ export function classifyManifestBody(
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
       return { status: 'preview' };
+    }
+    if (readDevelopmentMasterPreviewAction(parsed)) {
+      return { status: 'development-preview' };
     }
     if (readManifestImportAction(parsed)) {
       return { status: 'import' };
@@ -679,9 +772,10 @@ async function openMasterManifest(
       coverage,
       outsideColumnRows: [],
       teamLeadCell: null,
-      presenterName: null,
-      directorName: null,
-      headerNote: null,
+      // Provisional: presenter and director are the same person from Master column C.
+      presenterName: show.directorName,
+      directorName: show.directorName,
+      headerNote: show.headerNote,
       counts: { headerRows: 0, blankRows: 0, sessionRows: show.sessions, headingRows: 0, records },
       entries: show.entries,
       showStart: show.showStart,
@@ -697,28 +791,424 @@ async function openMasterManifest(
   return { ok: true, shows, missingShows };
 }
 
-/** The report sync and deal import read master unless the caller asked for Google. */
-function openSyncManifest(input: ManifestRead & { serviceRoleKey: string | null }) {
-  return input.manifestSource === 'master' ? openMasterManifest(input) : openVerifiedManifest(input);
+async function readDevelopmentMasterOpened(
+  input: ManifestRead,
+): Promise<
+  | { ok: true; parsed: ReturnType<typeof parseDevelopmentMasterSheet>; coverage: TabCoverage; shows: ManifestShowRead[] }
+  | { ok: false; result: ManifestPreviewResult; stage?: PreviewLogStage }
+> {
+  if (!input.serviceAccountJson?.trim()) {
+    input.log('missing-google-credentials');
+    return { ok: false, result: failure(503, 'google_credentials_missing') };
+  }
+  const account = readServiceAccount(input.serviceAccountJson);
+  if (!account) {
+    input.log('google-token-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-token-failed' };
+  }
+  const accessToken = await fetchGoogleAccessToken(account, input.fetchImpl, input.nowMs ?? Date.now());
+  if (!accessToken) {
+    input.log('google-token-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-token-failed' };
+  }
+  const metadataResponse = await input.fetchImpl(developmentMasterMetadataUrl(), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!metadataResponse.ok) {
+    input.log('google-metadata-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-metadata-failed' };
+  }
+  let metadata: unknown;
+  try {
+    metadata = await metadataResponse.json();
+  } catch {
+    input.log('google-metadata-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-metadata-failed' };
+  }
+  const sheet = developmentMasterSheetFromMetadata(metadata);
+  if (!sheet || sheet.sheetType !== 'GRID') {
+    input.log('sheet-mismatch');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'sheet-mismatch' };
+  }
+  const coverage = developmentMasterCoverage(sheet);
+  const valuesResponse = await input.fetchImpl(developmentMasterValuesUrl(coverage.requestedRange), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!valuesResponse.ok) {
+    input.log('google-values-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-values-failed' };
+  }
+  let rows: unknown[][] | null;
+  try {
+    rows = rowsFromValues(await valuesResponse.json());
+  } catch {
+    rows = null;
+  }
+  if (!rows) {
+    input.log('google-values-failed');
+    return { ok: false, result: failure(502, 'google_read_failed'), stage: 'google-values-failed' };
+  }
+  const parsed = parseDevelopmentMasterSheet(rows);
+  const shows: ManifestShowRead[] = parsed.shows.map((show) => ({
+    spreadsheetId: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+    tab: show.tab,
+    sheetId: show.sheetId,
+    range: coverage.requestedRange,
+    coverage,
+    outsideColumnRows: show.outsideColumnRows,
+    teamLeadCell: null,
+    // Provisional: presenter and director are the same person from Master column C.
+    presenterName: show.directorName,
+    directorName: show.directorName,
+    headerNote: show.headerNote,
+    counts: {
+      headerRows: 0,
+      blankRows: 0,
+      sessionRows: 0,
+      headingRows: 0,
+      records: show.entries.length,
+    },
+    entries: show.entries,
+    showStart: show.showStart,
+    showEnd: show.showEnd,
+  }));
+  return { ok: true, parsed, coverage, shows };
 }
 
-export async function runManifestPreview(input: ManifestRead): Promise<ManifestPreviewResult> {
+async function replaceMasterManifestFromDevelopment(
+  input: ManifestRead & { serviceRoleKey: string | null },
+  shows: readonly DevelopmentMasterShow[],
+): Promise<{ ok: true; rowCount: number } | { ok: false; result: ManifestPreviewResult }> {
+  if (!input.supabaseUrl || !input.serviceRoleKey?.trim()) {
+    input.log('failed');
+    return { ok: false, result: failure(500, 'manifest_preview_failed') };
+  }
+  const syncedAt = new Date(input.nowMs ?? Date.now()).toISOString();
+  const rows: Record<string, unknown>[] = [];
+  for (const show of shows) {
+    show.entries.forEach((entry, index) => {
+      if (entry.kind !== 'record') return;
+      const clientId = (entry.columnE ?? '').trim();
+      const bookingId = entry.bookingId.trim();
+      const rowId =
+        clientId !== ''
+          ? clientId
+          : bookingId !== ''
+            ? bookingId
+            : `blank:${show.sheetId}:${entry.sourceRow}`;
+      const rowDirector = show.contexts[index]?.director ?? '';
+      rows.push({
+        rowId,
+        bookingId,
+        // Column C director/podium for this tour. Locations may name more than one director.
+        rep: rowDirector,
+        manifest: 'Master',
+        spreadsheetId: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+        sheetId: show.sheetId,
+        eventName: show.tab,
+        state: '',
+        city: '',
+        venue: '',
+        eventStart: show.showStart,
+        eventEnd: show.showEnd,
+        session: entry.sectionLabel ?? '',
+        sessionDate: null,
+        sourceRow: entry.sourceRow,
+        firstName: entry.firstName,
+        lastName: entry.lastName,
+        email: entry.email,
+        mainPhone: '',
+        cell: entry.cell,
+        location: entry.location,
+        appointmentTime: entry.time,
+        resortName: entry.resortName,
+        callerName: entry.callerName,
+        team: entry.team,
+        bookingDate: entry.bookingDate,
+        confCxl: entry.confCxl,
+        showCode: entry.showCode,
+        salesman: entry.salesman,
+        amount: entry.salePrice,
+        popNqReason: entry.popNqReason,
+        notes: entry.notes,
+      });
+    });
+  }
+  // Chunk large Master payloads so PostgREST/edge body and statement limits stay healthy.
+  const chunkSize = 400;
+  let replaced = 0;
+  for (let offset = 0; offset < rows.length; offset += chunkSize) {
+    const chunk = rows.slice(offset, offset + chunkSize);
+    const clearFirst = offset === 0;
+    const response = await serviceRpc(input, 'replace_master_manifest_rows', {
+      p_synced_at: syncedAt,
+      p_rows: chunk,
+      p_replace_all: clearFirst,
+    });
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 800);
+      input.log('master-read-failed', `replace status=${response.status} detail=${detail}`);
+      return {
+        ok: false,
+        result: failure(502, 'master_manifest_replace_failed', {
+          status: response.status,
+          detail,
+          offset,
+          chunkSize: chunk.length,
+        }),
+      };
+    }
+    const count = Number(await response.json());
+    if (!Number.isFinite(count) || count !== chunk.length) {
+      input.log('master-read-failed', `replace count=${count} expected=${chunk.length}`);
+      return {
+        ok: false,
+        result: failure(502, 'master_manifest_replace_failed', {
+          count,
+          expected: chunk.length,
+          offset,
+        }),
+      };
+    }
+    replaced += count;
+  }
+  if (replaced !== rows.length) {
+    input.log('master-read-failed', `replace total=${replaced} expected=${rows.length}`);
+    return { ok: false, result: failure(502, 'master_manifest_replace_failed') };
+  }
+  return { ok: true, rowCount: replaced };
+}
+
+/**
+ * Sync and deal import: development-master reads the Google Master tab, replaces
+ * master_manifest, then continues as a master sync. master reads the table.
+ * google reads the cloned spreadsheet catalog.
+ */
+async function openSyncManifest(input: ManifestRead & { serviceRoleKey: string | null }): Promise<
+  | { ok: true; shows: ManifestShowRead[]; missingShows: MissingManifestShow[] }
+  | { ok: false; result: ManifestPreviewResult; stage?: PreviewLogStage }
+> {
+  if (input.manifestSource === 'development-master') {
+    const caller = input.scheduler
+      ? { ok: true as const }
+      : await authorizeManifestCaller(input);
+    if (!caller.ok) {
+      return caller;
+    }
+    const opened = await readDevelopmentMasterOpened(input);
+    if (!opened.ok) {
+      return opened;
+    }
+    const replaced = await replaceMasterManifestFromDevelopment(input, opened.parsed.shows);
+    if (!replaced.ok) {
+      return replaced;
+    }
+    input.log('ready', `development-master rows=${replaced.rowCount} shows=${opened.parsed.shows.length}`);
+    return openMasterManifest({ ...input, manifestSource: 'master' });
+  }
+  if (input.manifestSource === 'master') {
+    return openMasterManifest(input);
+  }
+  return openVerifiedManifest(input);
+}
+
+async function authorizeManifestCaller(
+  input: ManifestRead,
+): Promise<{ ok: true } | { ok: false; result: ManifestPreviewResult }> {
+  if (input.method !== 'POST') {
+    input.log('method-not-allowed');
+    return { ok: false, result: failure(405, 'method_not_allowed') };
+  }
+  if (!input.scheduler) {
+    if (!input.authorization?.startsWith('Bearer ') || input.authorization.trim() === 'Bearer') {
+      input.log('unauthorized');
+      return { ok: false, result: failure(401, 'sign_in_required') };
+    }
+    if (!input.supabaseUrl || !input.supabaseAnonKey) {
+      input.log('failed');
+      return { ok: false, result: failure(500, 'manifest_preview_failed') };
+    }
+    const roles = await callerRoles(input.authorization, input.supabaseUrl, input.supabaseAnonKey, input.fetchImpl);
+    if (!canPreviewManifest(roles)) {
+      input.log('forbidden');
+      return { ok: false, result: failure(403, 'admin_required') };
+    }
+  } else if (!input.supabaseUrl) {
+    input.log('failed');
+    return { ok: false, result: failure(500, 'manifest_preview_failed') };
+  }
+  return { ok: true };
+}
+
+/**
+ * Reads the development Master tab with the same service-account token as the cloned manifest.
+ * The request is a spreadsheet values GET. It does not import, publish, lock, or edit the sheet.
+ */
+export async function runDevelopmentMasterPreview(input: ManifestRead): Promise<ManifestPreviewResult> {
   try {
-    const opened = await openVerifiedManifest(input);
+    const caller = await authorizeManifestCaller(input);
+    if (!caller.ok) {
+      return caller.result;
+    }
+    if (!input.serviceAccountJson?.trim()) {
+      input.log('missing-google-credentials');
+      return failure(503, 'google_credentials_missing');
+    }
+    const account = readServiceAccount(input.serviceAccountJson);
+    if (!account) {
+      input.log('google-token-failed');
+      return failure(502, 'google_read_failed');
+    }
+    const accessToken = await fetchGoogleAccessToken(account, input.fetchImpl, input.nowMs ?? Date.now());
+    if (!accessToken) {
+      input.log('google-token-failed');
+      return failure(502, 'google_read_failed');
+    }
+    const metadataResponse = await input.fetchImpl(developmentMasterMetadataUrl(), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!metadataResponse.ok) {
+      input.log('google-metadata-failed');
+      return failure(502, 'google_read_failed');
+    }
+    let metadata: unknown;
+    try {
+      metadata = await metadataResponse.json();
+    } catch {
+      input.log('google-metadata-failed');
+      return failure(502, 'google_read_failed');
+    }
+    const sheet = developmentMasterSheetFromMetadata(metadata);
+    if (!sheet || sheet.sheetType !== 'GRID') {
+      input.log('sheet-mismatch');
+      return failure(502, 'google_read_failed');
+    }
+    const coverage = developmentMasterCoverage(sheet);
+    const valuesResponse = await input.fetchImpl(developmentMasterValuesUrl(coverage.requestedRange), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!valuesResponse.ok) {
+      input.log('google-values-failed');
+      return failure(502, 'google_read_failed');
+    }
+    let rows: unknown[][] | null;
+    try {
+      rows = rowsFromValues(await valuesResponse.json());
+    } catch {
+      rows = null;
+    }
+    if (!rows) {
+      input.log('google-values-failed');
+      return failure(502, 'google_read_failed');
+    }
+    const parsed = parseDevelopmentMasterSheet(rows);
+    const shows: ManifestShowRead[] = parsed.shows.map((show) => ({
+      spreadsheetId: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+      tab: show.tab,
+      sheetId: show.sheetId,
+      range: coverage.requestedRange,
+      coverage,
+      outsideColumnRows: show.outsideColumnRows,
+      teamLeadCell: null,
+      // Provisional: presenter and director are the same person from Master column C.
+      presenterName: show.directorName,
+      directorName: show.directorName,
+      headerNote: show.headerNote,
+      counts: {
+        headerRows: 0,
+        blankRows: 0,
+        sessionRows: 0,
+        headingRows: 0,
+        records: show.entries.length,
+      },
+      entries: show.entries,
+      showStart: show.showStart,
+      showEnd: show.showEnd,
+    }));
+    const rowExceptions: ManifestRowException[] = parsed.exceptions.map((item) => ({
+      tab: DEVELOPMENT_MASTER_TAB,
+      sheetId: DEVELOPMENT_MASTER_SHEET_ID,
+      sourceRow: item.sourceRow,
+      bookingId: item.bookingId,
+      reason: item.reason,
+    }));
+    const blankShowCodes: { tab: string; sheetId: number; count: number }[] = [];
+    let writtenDealCount = 0;
+    let writtenSaleCents = 0;
+    for (const show of shows) {
+      const written = writtenShowRecords(show);
+      rowExceptions.push(...written.exceptions);
+      if (written.blankShowCodes > 0) {
+        blankShowCodes.push({ tab: show.tab, sheetId: show.sheetId, count: written.blankShowCodes });
+      }
+      writtenDealCount += written.records.length;
+      writtenSaleCents += written.saleCents;
+    }
+    const recordCount = shows.reduce((sum, show) => sum + show.counts.records, 0);
+    input.log('ready', `development-master records=${recordCount} shows=${shows.length} duplicates=${parsed.duplicateClientIds}`);
+    return {
+      status: 200,
+      body: {
+        readOnly: true,
+        spreadsheetId: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+        tab: DEVELOPMENT_MASTER_TAB,
+        sheetId: DEVELOPMENT_MASTER_SHEET_ID,
+        range: coverage.requestedRange,
+        coverage,
+        shows,
+        missingShows: [],
+        rowExceptions,
+        missingFields: parsed.missingFields,
+        unmappedColumns: parsed.unmappedColumns,
+        headerMismatches: parsed.headerMismatches,
+        duplicateClientIds: parsed.duplicateClientIds,
+        writtenDealCount,
+        writtenSaleCents,
+        blankShowCodes,
+        performance: summarizeDevelopmentMaster(parsed, chicagoCivilDate(new Date(input.nowMs ?? Date.now()))),
+      },
+    };
+  } catch {
+    input.log('failed');
+    return failure(500, 'manifest_preview_failed');
+  }
+}
+
+async function openPayManifest(
+  input: ManifestRead & { serviceRoleKey: string | null },
+): Promise<
+  | { ok: true; shows: ManifestShowRead[]; missingShows: MissingManifestShow[] }
+  | { ok: false; result: ManifestPreviewResult; stage?: PreviewLogStage }
+> {
+  if (input.manifestSource === 'google') {
+    return openVerifiedManifest(input);
+  }
+  return openMasterManifest(input);
+}
+
+export async function runManifestPreview(
+  input: ManifestRead & { serviceRoleKey: string | null },
+): Promise<ManifestPreviewResult> {
+  try {
+    const opened = await openPayManifest(input);
     if (!opened.ok) {
       return opened.result;
     }
     const first = opened.shows[0];
     if (!first) {
       input.log('sheet-mismatch');
-      return failure(502, 'google_read_failed');
+      return failure(502, input.manifestSource === 'google' ? 'google_read_failed' : 'master_manifest_read_failed');
     }
     const recordCount = opened.shows.reduce((sum, show) => sum + show.counts.records, 0);
     input.log('ready', `records=${recordCount} shows=${opened.shows.length} missing=${opened.missingShows.length}`);
     return {
       status: 200,
       body: {
-        spreadsheetId: MANIFEST_SPREADSHEET_ID,
+        spreadsheetId: first.spreadsheetId ?? MANIFEST_SPREADSHEET_ID,
         tab: first.tab,
         sheetId: first.sheetId,
         range: first.range,
@@ -746,7 +1236,7 @@ export async function runManifestPaySave(
       input.log('invalid-pay-inputs');
       return failure(400, 'invalid_pay_inputs');
     }
-    const opened = await openVerifiedManifest(input);
+    const opened = await openPayManifest(input);
     if (!opened.ok) {
       return opened.result;
     }
@@ -839,16 +1329,7 @@ function writtenShowRecords(show: ManifestShowRead): {
     const bookingId = entry.bookingId.trim();
     const showCode = entry.showCode.trim();
     const cents = saleCents(entry.salePrice);
-    if (bookingId === '') {
-      exceptions.push({
-        tab: show.tab,
-        sheetId: show.sheetId,
-        sourceRow: entry.sourceRow,
-        bookingId,
-        reason: 'Booking ID is blank.',
-      });
-      continue;
-    }
+    // Blank booking IDs are kept and imported so office staff can correct them later.
     if (showCode === '') {
       blankShowCodes += 1;
       continue;
@@ -914,13 +1395,14 @@ function writtenShowRecords(show: ManifestShowRead): {
   }
   const seen = new Map<string, number>();
   for (const candidate of candidates) {
+    if (candidate.bookingId === '') continue;
     seen.set(candidate.bookingId, (seen.get(candidate.bookingId) ?? 0) + 1);
   }
   const records: Record<string, unknown>[] = [];
   let saleCentsTotal = 0;
   const reported = new Set<string>();
   for (const candidate of candidates) {
-    if ((seen.get(candidate.bookingId) ?? 0) > 1) {
+    if (candidate.bookingId !== '' && (seen.get(candidate.bookingId) ?? 0) > 1) {
       if (!reported.has(candidate.bookingId)) {
         reported.add(candidate.bookingId);
         exceptions.push({
@@ -945,14 +1427,26 @@ function unresolvedVerifiedShows(opened: OpenedManifest): MissingManifestShow[] 
   return opened.missingShows.filter((item) => VERIFIED_MANIFEST_SHOWS.some((show) => show.sheetId === item.sheetId));
 }
 
-type LockedShow = { spreadsheetId?: string; sheetId: number; counts: unknown; records: { bookingId?: string | null }[] };
+type LockedRecord = { bookingId?: string | null; popNqReason?: string | null };
+type LockedShow = { spreadsheetId?: string; sheetId: number; counts: unknown; records: LockedRecord[] };
 
 function lockedKey(spreadsheetId: string | undefined, sheetId: number): string {
   return `${spreadsheetId ?? MANIFEST_SPREADSHEET_ID}:${sheetId}`;
 }
 
+function tourReasonMissing(record: { popNqReason?: string | null }): boolean {
+  return record.popNqReason == null || (typeof record.popNqReason === 'string' && record.popNqReason.trim() === '');
+}
+
+function withFreshTourReason<T extends LockedRecord>(locked: T, fresh: LockedRecord | undefined): T {
+  if (!tourReasonMissing(locked) || !fresh || tourReasonMissing(fresh)) {
+    return locked;
+  }
+  return { ...locked, popNqReason: fresh.popNqReason ?? null };
+}
+
 export function mergeLockedManifestShows<
-  T extends { spreadsheetId?: string; sheetId: number; counts: unknown; records: { bookingId?: string | null }[] },
+  T extends { spreadsheetId?: string; sheetId: number; counts: unknown; records: LockedRecord[] },
 >(shows: readonly T[], lockedShows: readonly LockedShow[]): T[] {
   const lockedBySheet = new Map(lockedShows.map((show) => [lockedKey(show.spreadsheetId, show.sheetId), show]));
   return shows.map((show) => {
@@ -960,16 +1454,27 @@ export function mergeLockedManifestShows<
     if (!locked) {
       return show;
     }
+    const freshByBooking = new Map<string, LockedRecord>();
+    for (const record of show.records) {
+      const bookingId = (record.bookingId ?? '').trim();
+      if (bookingId !== '') {
+        freshByBooking.set(bookingId, record);
+      }
+    }
     const kept = new Set(
       locked.records.map((record) => (record.bookingId ?? '').trim()).filter((bookingId) => bookingId !== ''),
     );
+    const mergedLocked = locked.records.map((record) => {
+      const bookingId = (record.bookingId ?? '').trim();
+      return withFreshTourReason(record, bookingId === '' ? undefined : freshByBooking.get(bookingId));
+    });
     const added = show.records.filter((record) => {
       const bookingId = (record.bookingId ?? '').trim();
       return bookingId !== '' && !kept.has(bookingId);
     });
     return {
       ...show,
-      records: [...locked.records, ...added],
+      records: [...mergedLocked, ...added],
       counts: added.length === 0 ? locked.counts : show.counts,
     };
   });
@@ -1008,6 +1513,8 @@ export function reportSnapshotPayload(opened: OpenedManifest, spreadsheetId: str
                 salesman: entry.salesman,
                 salePrice: entry.salePrice,
                 popNqReason: entry.popNqReason.trim(),
+                // Master column C director/podium for this tour. Omitted when unset on cloned tabs.
+                ...(typeof entry.director === 'string' ? { director: entry.director } : {}),
               },
             ]
           : [],
@@ -1117,7 +1624,7 @@ async function storeWrittenDeals(
   const blankShowCodes: { tab: string; sheetId: number; count: number }[] = [];
   // A master read sends every show it holds. A Google read sends exactly the verified catalog.
   const targets =
-    input.manifestSource === 'master'
+    input.manifestSource === 'master' || input.manifestSource === 'development-master'
       ? opened.shows.map((show) => ({ title: show.tab, sheetId: show.sheetId, spreadsheetId: show.spreadsheetId }))
       : VERIFIED_MANIFEST_SHOWS.map((show) => ({ title: show.title, sheetId: show.sheetId, spreadsheetId: undefined }));
   for (const verified of targets) {
@@ -1204,14 +1711,16 @@ export async function runManifestWrittenDealImport(
     if (!opened.ok) {
       return opened.result;
     }
-    if (input.manifestSource !== 'master' && unresolvedVerifiedShows(opened).length > 0) {
+    if (input.manifestSource === 'google' && unresolvedVerifiedShows(opened).length > 0) {
       input.log('sheet-mismatch');
       return {
         status: 422,
         body: { error: 'manifest_show_unresolved', missingShows: opened.missingShows },
       };
     }
-    const stored = await storeWrittenDeals(opened, input);
+    const dealSource: ManifestRead & { serviceRoleKey: string | null } =
+      input.manifestSource === 'development-master' ? { ...input, manifestSource: 'master' } : input;
+    const stored = await storeWrittenDeals(opened, dealSource);
     if (!stored.ok) {
       return stored.result;
     }
@@ -1336,7 +1845,7 @@ async function performManifestReportSync(
       return opened.result;
     }
     knownSpreadsheets = spreadsheetsOf(opened);
-    if (input.manifestSource !== 'master' && unresolvedVerifiedShows(opened).length > 0) {
+    if (input.manifestSource === 'google' && unresolvedVerifiedShows(opened).length > 0) {
       input.log('sheet-mismatch');
       await recordSyncFailure(input, 'A verified show was missing. The saved report was not replaced.');
       return {
@@ -1344,7 +1853,10 @@ async function performManifestReportSync(
         body: { error: 'manifest_show_unresolved', missingShows: opened.missingShows },
       };
     }
-    const stored = await storeWrittenDeals(opened, input);
+    // After a development-master refresh, deals import from the master_manifest table shape.
+    const dealSource: ManifestRead & { serviceRoleKey: string | null } =
+      input.manifestSource === 'development-master' ? { ...input, manifestSource: 'master' } : input;
+    const stored = await storeWrittenDeals(opened, dealSource);
     if (!stored.ok) {
       await recordSyncFailure(input, 'Written deals were not stored. The saved report was not replaced.', knownSpreadsheets);
       return stored.result;
@@ -1417,6 +1929,9 @@ export async function dispatchManifestRequest(
   if (kind.status === 'invalid') {
     input.log('invalid-pay-inputs');
     return failure(400, 'invalid_pay_inputs');
+  }
+  if (kind.status === 'development-preview') {
+    return runDevelopmentMasterPreview(input);
   }
   if (kind.status === 'preview') {
     return runManifestPreview(input);

@@ -5,18 +5,26 @@ import {
   finalApproveDealCorrection,
   firstApproveDealCorrection,
   loadDealTourReasonOptions,
+  requestDealCorrectionChanges,
   saveDealOfficeCorrection,
+  teamLeadApproveDealCorrection,
 } from '../lib/load-deal-corrections';
 import { loadEmployeeDirectory } from '../lib/load-employee-directory';
-import { createDealNote, loadAllDeals, loadDealNotes, updateDealStatus } from '../lib/load-deals';
+import { createDealNote, loadAllDeals, loadDealNotes, loadTeamDeals, updateDealStatus } from '../lib/load-deals';
 import { allows } from '../lib/permissions';
+import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
+import { setDealOfficeFinance } from '../lib/set-deal-office-finance';
+import { pacCentsFromDeeds } from '../../../app/src/numbers/lib/deal-office-finance';
+import { formatCents } from '../../../app/src/numbers/lib/show-report';
 import { clearedDealFilters, dealFilterChoices, matchingDeals, type DealFilterChoice } from '../../../app/src/numbers/lib/filter-deals';
 import {
   correctionApprovalLabel,
   equalSaleShares,
   formatUsdCents,
   isTourShowCode,
+  MAX_BOOKING_ID_LENGTH,
+  normalizeBookingIdInput,
   salePriceInputCents,
   splitPercentLabel,
   TOUR_SHOW_CODES,
@@ -97,7 +105,10 @@ function statusClass(status: DealStatus): string {
 
 export default function Deals() {
   const { me } = useAuth();
-  const dealView = allows(me?.roles ?? [], 'directory.legal_names') ? 'names' : 'ids';
+  const roles = me?.roles ?? [];
+  const canEditDeals = hasRole(me, 'admin') || hasRole(me, 'support');
+  const teamLeadOnly = hasRole(me, 'team_lead') && !canEditDeals;
+  const dealView = allows(roles, 'directory.legal_names') ? 'names' : 'ids';
   const [state, setState] = useState<DealState>({ status: 'loading' });
   const [query, setQuery] = useState('');
   const [show, setShow] = useState<DealFilterChoice>({ kind: 'all' });
@@ -109,7 +120,8 @@ export default function Deals() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadAllDeals(dealView), loadPaymentConfirmations()]).then(([result, payments]) => {
+    const loader = teamLeadOnly ? loadTeamDeals(dealView) : loadAllDeals(dealView);
+    void Promise.all([loader, loadPaymentConfirmations()]).then(([result, payments]) => {
       if (cancelled) return;
       if (result.state === 'error') {
         setState({
@@ -127,7 +139,7 @@ export default function Deals() {
     return () => {
       cancelled = true;
     };
-  }, [dealView]);
+  }, [dealView, teamLeadOnly]);
 
   const rows = state.status === 'ready' ? state.rows : [];
   const choices = useMemo(() => dealFilterChoices(rows), [rows]);
@@ -146,7 +158,8 @@ export default function Deals() {
   const selected = rows.find((deal) => deal.dealId === selectedId) ?? null;
 
   function reloadDeals() {
-    void loadAllDeals(dealView).then((result) => {
+    const loader = teamLeadOnly ? loadTeamDeals(dealView) : loadAllDeals(dealView);
+    void loader.then((result) => {
       if (result.state === 'ready') setState({ status: 'ready', rows: result.rows });
     });
   }
@@ -168,7 +181,7 @@ export default function Deals() {
   if (state.status === 'error') {
     return (
       <>
-        <PageHeader title="Deals" sub="Written deals from the imported manifest." />
+        <PageHeader title="Deals" />
         <p className="form-error" role="alert">{state.message}</p>
       </>
     );
@@ -176,10 +189,7 @@ export default function Deals() {
 
   return (
     <>
-      <PageHeader
-        title="Deals"
-        sub="Written deals from the imported manifest. Office status is separate from the sale price."
-      />
+      <PageHeader title="Deals" />
       <Card>
         <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
           <Field label="Search">
@@ -203,7 +213,7 @@ export default function Deals() {
               ))}
             </select>
           </Field>
-          <Field label="Rep" hint="Capitalization variants are one rep. Notes stay out of this list.">
+          <Field label="Rep">
             <select aria-label="Rep" value={repKey} onChange={(event) => setRepKey(event.target.value)}>
               <option value="all">All reps</option>
               {reps.map((rep) => (
@@ -240,7 +250,7 @@ export default function Deals() {
             </select>
           </Field>
         </form>
-        <p className="small">{matched.length} of {rows.length} written deals. Rep names can be unmatched to an employee.</p>
+        <p className="small">{matched.length} of {rows.length} written deals</p>
       </Card>
 
       <Card>
@@ -266,7 +276,7 @@ export default function Deals() {
                     <tr key={deal.dealId}>
                       <td>
                         <button className="link" type="button" onClick={() => setSelectedId(deal.dealId)}>
-                          {deal.bookingId}
+                          {deal.bookingId === '' ? 'No booking ID' : deal.bookingId}
                         </button>
                       </td>
                       <td>{deal.showName}</td>
@@ -287,6 +297,8 @@ export default function Deals() {
         <DealDetail
           deal={selected}
           dealView={dealView}
+          canEditDeals={canEditDeals}
+          canTeamLeadReview={hasRole(me, 'team_lead')}
           onClose={() => setSelectedId(null)}
           confirmation={confirmations.find((row) => row.dealId === selected.dealId)}
           onStatus={(status) => replaceDeal(selected.dealId, status)}
@@ -300,6 +312,8 @@ export default function Deals() {
 function DealDetail({
   deal,
   dealView,
+  canEditDeals,
+  canTeamLeadReview,
   confirmation,
   onClose,
   onStatus,
@@ -307,6 +321,8 @@ function DealDetail({
 }: {
   deal: DealRow;
   dealView: 'ids' | 'names';
+  canEditDeals: boolean;
+  canTeamLeadReview: boolean;
   confirmation?: PaymentConfirmation;
   onClose: () => void;
   onStatus: (status: DealStatus) => void;
@@ -369,7 +385,7 @@ function DealDetail({
 
   return (
     <Modal
-      title={deal.bookingId}
+      title={deal.bookingId === '' ? 'No booking ID' : deal.bookingId}
       onClose={onClose}
       wide
       footer={<button className="btn btn-ghost" type="button" onClick={onClose}>Close</button>}
@@ -404,24 +420,32 @@ function DealDetail({
         </dd>
       </dl>
 
-      <Field label="Office status">
-        <select
-          aria-label="Office status"
-          disabled={savingStatus}
-          value={deal.confirmedStatus}
-          onChange={(event) => void saveStatus(event.target.value as DealStatus)}
-        >
-          {statuses.map((status) => (
-            <option key={status} value={status}>{dealStatusLabel(status)}</option>
-          ))}
-        </select>
-      </Field>
+      {canEditDeals ? (
+        <Field label="Office status">
+          <select
+            aria-label="Office status"
+            disabled={savingStatus}
+            value={deal.confirmedStatus}
+            onChange={(event) => void saveStatus(event.target.value as DealStatus)}
+          >
+            {statuses.map((status) => (
+              <option key={status} value={status}>{dealStatusLabel(status)}</option>
+            ))}
+          </select>
+        </Field>
+      ) : (
+        <p className="small">
+          Office status: <span className={statusClass(deal.confirmedStatus)}>{dealStatusLabel(deal.confirmedStatus)}</span>
+        </p>
+      )}
       {statusMessage ? <p className="small">{statusMessage}</p> : null}
       {paymentConfirmationText(deal.confirmedStatus, confirmation) ? (
         <p className="small">{paymentConfirmationText(deal.confirmedStatus, confirmation)}</p>
       ) : null}
 
-      <OfficeCorrection deal={deal} dealView={dealView} onChanged={onCorrectionChanged} />
+      {canEditDeals ? <OfficeFinance dealId={deal.dealId} /> : null}
+      {canEditDeals ? <OfficeCorrection deal={deal} dealView={dealView} onChanged={onCorrectionChanged} /> : null}
+      {canTeamLeadReview ? <TeamLeadCorrectionReview deal={deal} onChanged={onCorrectionChanged} /> : null}
 
       <h3>Notes</h3>
       {noteError ? <p className="form-error" role="alert">{noteError}</p> : null}
@@ -459,6 +483,180 @@ function failureText(kind: 'network' | 'unavailable', message: string): string {
   return kind === 'network' ? 'Could not reach the server. Check your connection and try again.' : message;
 }
 
+function parseMoney(value: string): number | null | 'invalid' {
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  if (!/^\$?([0-9]{1,3}(,[0-9]{3})+|[0-9]+)(\.[0-9]{1,2})?$/.test(trimmed)) return 'invalid';
+  const amount = Number(trimmed.replace(/^\$/, '').replace(/,/g, ''));
+  return Number.isFinite(amount) && amount >= 0 ? amount : 'invalid';
+}
+
+function OfficeFinance({ dealId }: { dealId: string }) {
+  const [collected, setCollected] = useState('');
+  const [method, setMethod] = useState('');
+  const [paidOff, setPaidOff] = useState('0');
+  const [mortgaged, setMortgaged] = useState('0');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDealOfficeFinance().then((result) => {
+      if (cancelled || result.state !== 'ready') {
+        setLoaded(true);
+        return;
+      }
+      const row = result.rows.find((item) => item.dealId === dealId);
+      if (row) {
+        setCollected(row.amountCollectedCents === null ? '' : (row.amountCollectedCents / 100).toFixed(2));
+        setMethod(row.paymentMethod ?? '');
+        setPaidOff(String(row.paidOffCount));
+        setMortgaged(String(row.mortgagedCount));
+      }
+      setLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dealId]);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const amount = parseMoney(collected);
+    if (amount === 'invalid') {
+      setMessage('Enter amount collected as dollars, or leave it blank.');
+      return;
+    }
+    if (!/^\d+$/.test(paidOff.trim()) || !/^\d+$/.test(mortgaged.trim())) {
+      setMessage('Enter deed counts as whole numbers, zero or greater.');
+      return;
+    }
+    setSaving(true);
+    setMessage(null);
+    const result = await setDealOfficeFinance(
+      dealId,
+      amount,
+      method.trim() === '' ? null : method.trim(),
+      Number(paidOff.trim()),
+      Number(mortgaged.trim()),
+    );
+    setSaving(false);
+    setMessage(result.state === 'ready' ? 'Saved.' : failureText(result.kind, 'The finance fields could not be saved.'));
+  }
+
+  if (!loaded) return null;
+  const pac = pacCentsFromDeeds(Number(paidOff) || 0, Number(mortgaged) || 0);
+
+  return (
+    <section aria-label="Office finance" style={{ marginTop: 16 }}>
+      <h3>Office finance</h3>
+      <p className="small">Provisional. Separate from written sales and confirmed paid sales.</p>
+      <form className="form-grid" onSubmit={(event) => void save(event)}>
+        <Field label="Amount collected">
+          <input aria-label="Amount collected" value={collected} onChange={(event) => setCollected(event.target.value)} placeholder="—" />
+        </Field>
+        <Field label="Payment method">
+          <input aria-label="Payment method" value={method} onChange={(event) => setMethod(event.target.value)} placeholder="—" />
+        </Field>
+        <Field label="Paid-off deeds">
+          <input aria-label="Paid-off deed count" inputMode="numeric" value={paidOff} onChange={(event) => setPaidOff(event.target.value)} />
+        </Field>
+        <Field label="Loan deeds">
+          <input aria-label="Loan deed count" inputMode="numeric" value={mortgaged} onChange={(event) => setMortgaged(event.target.value)} />
+        </Field>
+        <p className="small">PAC: {formatCents(pac)}</p>
+        <button className="btn" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save finance'}</button>
+      </form>
+      {message ? <p className="small">{message}</p> : null}
+    </section>
+  );
+}
+
+function TeamLeadCorrectionReview({
+  deal,
+  onChanged,
+}: {
+  deal: DealRow;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  if (deal.correctionStatus !== 'first_approved') {
+    return null;
+  }
+
+  async function approve() {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    setErrorText(null);
+    const result = await teamLeadApproveDealCorrection(deal.dealId);
+    setBusy(false);
+    if (result.state === 'error') {
+      setErrorText(failureText(result.kind, result.message));
+      return;
+    }
+    setMessage('Team lead approval saved. Waiting for Mike’s final approval.');
+    onChanged();
+  }
+
+  async function requestChanges() {
+    if (busy) return;
+    if (note.trim() === '') {
+      setErrorText('Enter what needs to change.');
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    setErrorText(null);
+    const result = await requestDealCorrectionChanges(deal.dealId, note);
+    setBusy(false);
+    if (result.state === 'error') {
+      setErrorText(failureText(result.kind, result.message));
+      return;
+    }
+    setNote('');
+    setMessage('Changes requested. Support or admin can edit and re-approve.');
+    onChanged();
+  }
+
+  return (
+    <section aria-label="Team lead review">
+      <h3>Team lead review</h3>
+      <p className="small">{correctionApprovalLabel(deal.correctionStatus)}</p>
+      {deal.correctionChangeReason ? <p className="small">Change reason: {deal.correctionChangeReason}</p> : null}
+      <p className="small">
+        Approve this correction or request changes. Without a response, team lead approval is automatic after 24 hours. Mike’s final approval is still required.
+      </p>
+      <div>
+        <button className="btn" type="button" disabled={busy} onClick={() => void approve()}>
+          Approve as team lead
+        </button>
+      </div>
+      <Field label="Request changes">
+        <textarea
+          aria-label="Request changes note"
+          rows={3}
+          maxLength={500}
+          value={note}
+          placeholder="What needs to change?"
+          onChange={(event) => setNote(event.target.value)}
+        />
+      </Field>
+      <button className="btn" type="button" disabled={busy} onClick={() => void requestChanges()}>
+        Request changes
+      </button>
+      {errorText ? <p className="form-error" role="alert">{errorText}</p> : null}
+      {message ? <p className="small">{message}</p> : null}
+    </section>
+  );
+}
+
 function OfficeCorrection({
   deal,
   dealView,
@@ -482,6 +680,7 @@ function OfficeCorrection({
   const [errorText, setErrorText] = useState<string | null>(null);
   const dealKey = [
     deal.dealId,
+    deal.bookingId,
     deal.showCode,
     deal.popNqReason ?? '',
     deal.salePrice,
@@ -573,7 +772,11 @@ function OfficeCorrection({
       setErrorText(failureText(result.kind, result.message));
       return;
     }
-    setMessage(kind === 'first' ? 'First approval saved.' : 'Final approval saved.');
+    setMessage(
+      kind === 'first'
+        ? 'First approval saved. The assigned team lead has been notified.'
+        : 'Final approval saved.',
+    );
     onChanged();
   }
 
@@ -591,6 +794,15 @@ function OfficeCorrection({
           void save();
         }}
       >
+        <Field label="Booking / client ID">
+          <input
+            aria-label="Booking ID"
+            maxLength={MAX_BOOKING_ID_LENGTH}
+            value={draft.bookingId}
+            onChange={(event) => update({ bookingId: event.target.value })}
+            onBlur={() => update({ bookingId: normalizeBookingIdInput(draft.bookingId) })}
+          />
+        </Field>
         <Field label="Tour classification">
           <select
             aria-label="Tour classification"
@@ -613,7 +825,7 @@ function OfficeCorrection({
             ))}
           </select>
         </Field>
-        <Field label="Sale price" hint="Dollars and cents, greater than zero.">
+        <Field label="Sale price">
           <input
             aria-label="Sale price"
             inputMode="decimal"
@@ -686,7 +898,7 @@ function OfficeCorrection({
           )}
         </div>
 
-        <Field label="Change reason" hint="Required. Why is this deal being changed?">
+        <Field label="Change reason">
           <textarea
             aria-label="Change reason"
             rows={2}
@@ -708,7 +920,10 @@ function OfficeCorrection({
       {deal.correctionStatus === 'pending_reapproval' ? (
         <button className="btn" type="button" disabled={busy} onClick={() => void approve('first')}>First approve</button>
       ) : null}
-      {deal.correctionStatus === 'first_approved' && isFinalApprover ? (
+      {deal.correctionStatus === 'first_approved' ? (
+        <p className="small">Waiting for team lead review. Auto-approves after 24 hours if there is no response.</p>
+      ) : null}
+      {deal.correctionStatus === 'team_lead_approved' && isFinalApprover ? (
         <button className="btn" type="button" disabled={busy} onClick={() => void approve('final')}>Final approve</button>
       ) : null}
     </section>

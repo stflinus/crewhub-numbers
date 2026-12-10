@@ -1,10 +1,12 @@
-import { VERIFIED_MANIFEST_SHOWS } from '../supabase/functions/_shared/manifest-source';
+import { DEVELOPMENT_MASTER_SPREADSHEET_ID } from '../supabase/functions/_shared/development-master-sheet';
+import { MANIFEST_SPREADSHEET_ID, VERIFIED_MANIFEST_SHOWS } from '../supabase/functions/_shared/manifest-source';
 import { commissionPaymentTiming, commissionPeriodExplanation } from './commission-cutoff';
 import type { ManifestPotential } from './parse-manifest-potential';
 import { salePriceCents } from './show-report';
 import { formatPotentialWeek } from './potential-weeks';
 
 export type ManifestWrittenDeal = {
+  spreadsheetId: string;
   showName: string;
   sheetId: number;
   bookingId: string;
@@ -32,6 +34,7 @@ export type NameWeekTotal = {
 type NameWeekBucket = NameWeekTotal & { included: number };
 
 type PreviewShow = {
+  spreadsheetId?: string;
   tab: string;
   sheetId: number;
   entries: readonly {
@@ -51,17 +54,32 @@ function categoryOf(value: string | undefined): ManifestWrittenDeal['category'] 
   return null;
 }
 
-function verifiedShow(tab: string, sheetId: number): boolean {
-  return VERIFIED_MANIFEST_SHOWS.some((show) => show.title === tab && show.sheetId === sheetId);
+function acceptedPayShow(show: PreviewShow): string | null {
+  const showName = show.tab.trim();
+  if (showName === '') {
+    return null;
+  }
+  const spreadsheetId = (show.spreadsheetId ?? '').trim();
+  if (spreadsheetId === DEVELOPMENT_MASTER_SPREADSHEET_ID || spreadsheetId === MANIFEST_SPREADSHEET_ID) {
+    return spreadsheetId;
+  }
+  if (spreadsheetId !== '') {
+    return null;
+  }
+  // Legacy cloned preview bodies omit spreadsheetId on each show.
+  return VERIFIED_MANIFEST_SHOWS.some((item) => item.title === showName && item.sheetId === show.sheetId)
+    ? MANIFEST_SPREADSHEET_ID
+    : null;
 }
 
 export function writtenManifestDeals(shows: readonly PreviewShow[]): ManifestWrittenDeal[] {
   const deals: ManifestWrittenDeal[] = [];
   for (const show of shows) {
-    const showName = show.tab.trim();
-    if (!verifiedShow(showName, show.sheetId)) {
+    const spreadsheetId = acceptedPayShow(show);
+    if (!spreadsheetId) {
       continue;
     }
+    const showName = show.tab.trim();
     for (const entry of show.entries) {
       if (entry.kind !== 'record') {
         continue;
@@ -69,10 +87,11 @@ export function writtenManifestDeals(shows: readonly PreviewShow[]): ManifestWri
       const bookingId = entry.bookingId?.trim() ?? '';
       const category = categoryOf(entry.showCode);
       const saleCents = salePriceCents(entry.salePrice ?? '');
-      if (bookingId === '' || category === null || saleCents === null) {
+      if (category === null || saleCents === null) {
         continue;
       }
       deals.push({
+        spreadsheetId,
         showName,
         sheetId: show.sheetId,
         bookingId,

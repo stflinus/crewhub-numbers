@@ -138,7 +138,6 @@ export function BookingList() {
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
     >
-      <Text style={styles.note}>{"Every rep's tour bookings from the master manifest. Pull down to refresh."}</Text>
       <TextInput
         accessibilityLabel="Search bookings"
         autoCapitalize="none"

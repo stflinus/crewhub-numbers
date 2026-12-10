@@ -8,13 +8,13 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.yourcompany.crewhub",
+      "bundleIdentifier": "com.apricorn.crewhub",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.yourcompany.crewhub",
+      "package": "com.apricorn.crewhub",
       "adaptiveIcon": {
         "backgroundColor": "#0F2742",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -56,8 +56,14 @@
     },
     "extra": {
       "eas": {
-        "projectId": ""
+        "projectId": "07cb9f35-204b-4448-8fa3-1002dfadd612"
+      },
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
       }
-    }
+    },
+    "owner": "dovekai9s-team"
   }
 }

@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Card, Empty, Field, PageHeader, Spinner, Tabs } from '../components/ui';
+import { useEffect, useRef, useState } from 'react';
+import { Card, Field, PageHeader, Spinner, Tabs } from '../components/ui';
 import { hasRole, useAuth } from '../lib/auth';
+import { logQuietError } from '../lib/errors';
 import { loadActiveDealOfficeCorrections } from '../lib/load-deal-corrections';
+import { loadDealOfficeFinance } from '../lib/load-deal-office-finance';
 import { loadPaymentConfirmations } from '../lib/load-payment-confirmations';
 import { loadConfirmedRoadTeams, loadReportSnapshot, syncReportSnapshot } from '../lib/load-show-report';
+import { summarizeOfficeFinance, type OfficeFinanceRow } from '../../../app/src/numbers/lib/deal-office-finance';
 import { reportPayments } from '../../../app/src/numbers/lib/payment-confirmations';
 import {
   applyOfficeCorrectionsToSnapshot,
@@ -23,17 +26,17 @@ import {
   callCenterShare,
   callCenterShowRate,
   cancellationPercentage,
-  CONFIRMED_PAID_NOTE,
   formatCents,
   formatPercent,
   formatRational,
   formatRationalCents,
+  groupReportExceptions,
   officeMetric,
   reduceRational,
   reportAsOf,
   selectionTitle,
   tourReasonEntries,
-  unavailableReportMetrics,
+  UNAVAILABLE_VALUE,
   type CallCenterMetrics as CallCenterMetricCounts,
   type ConfirmedRoadTeam,
   type MetricGroup,
@@ -51,7 +54,23 @@ type ReportState =
   | { status: 'ready'; snapshot: SavedReportSnapshot; teams: ConfirmedRoadTeam[]; teamsUnavailable: boolean };
 
 function labeledNames(shows: readonly SavedReportShow[], field: 'presenterName' | 'directorName'): string[] {
-  return [...new Set(shows.flatMap((show) => (show[field] ? [show[field]] : [])))].sort((left, right) => left.localeCompare(right));
+  const names = new Set<string>();
+  for (const show of shows) {
+    if (show[field]) {
+      names.add(show[field]);
+    }
+    // Master column C is per tour; presenter and director are the same person for now.
+    for (const entry of show.entries) {
+      if (entry.kind !== 'record' || typeof entry.director !== 'string') {
+        continue;
+      }
+      const trimmed = entry.director.trim();
+      if (trimmed !== '') {
+        names.add(trimmed);
+      }
+    }
+  }
+  return [...names].sort((left, right) => left.localeCompare(right));
 }
 
 export default function Reports() {
@@ -67,11 +86,12 @@ export default function Reports() {
   const [director, setDirector] = useState<string | null>(null);
   const [payments, setPayments] = useState<ReportPayment[]>([]);
   const [officeStatus, setOfficeStatus] = useState<'ready' | 'unavailable'>('unavailable');
-  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
-  const [correctionMessage, setCorrectionMessage] = useState<string | null>(null);
+  const [financeRows, setFinanceRows] = useState<OfficeFinanceRow[]>([]);
+  const [financeStatus, setFinanceStatus] = useState<'ready' | 'unavailable'>('unavailable');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const loggedExceptions = useRef<string | null>(null);
 
   function applyLoad(
     snapshot: Awaited<ReturnType<typeof loadReportSnapshot>>,
@@ -105,21 +125,44 @@ export default function Reports() {
     });
   }
 
+  function applySideLoads(
+    confirmations: Awaited<ReturnType<typeof loadPaymentConfirmations>>,
+    corrections: Awaited<ReturnType<typeof loadActiveDealOfficeCorrections>>,
+    finance: Awaited<ReturnType<typeof loadDealOfficeFinance>>,
+  ) {
+    if (corrections.state !== 'ready') {
+      void logQuietError('reports/office-corrections', 'Office corrections could not be loaded.');
+    }
+    if (confirmations.state === 'ready') {
+      setPayments(reportPayments(confirmations.rows));
+      setOfficeStatus('ready');
+    } else {
+      setPayments([]);
+      setOfficeStatus('unavailable');
+      void logQuietError('reports/payment-confirmations', 'Payment confirmations could not be loaded.');
+    }
+    if (finance.state === 'ready') {
+      setFinanceRows(finance.rows);
+      setFinanceStatus('ready');
+    } else {
+      setFinanceRows([]);
+      setFinanceStatus('unavailable');
+      void logQuietError('reports/office-finance', 'Office finance could not be loaded.');
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations(), loadActiveDealOfficeCorrections()]).then(([snapshot, teams, confirmations, corrections]) => {
+    void Promise.all([
+      loadReportSnapshot(),
+      loadConfirmedRoadTeams(),
+      loadPaymentConfirmations(),
+      loadActiveDealOfficeCorrections(),
+      loadDealOfficeFinance(),
+    ]).then(([snapshot, teams, confirmations, corrections, finance]) => {
       if (!cancelled) {
         applyLoad(snapshot, teams, corrections);
-        setCorrectionMessage(corrections.state === 'ready' ? null : 'Office corrections could not be loaded. Report numbers show the saved manifest values.');
-        if (confirmations.state === 'ready') {
-          setPayments(reportPayments(confirmations.rows));
-          setOfficeStatus('ready');
-          setPaymentMessage(null);
-        } else {
-          setPayments([]);
-          setOfficeStatus('unavailable');
-          setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid and canceled amounts are omitted.');
-        }
+        applySideLoads(confirmations, corrections, finance);
       }
     });
     return () => {
@@ -127,22 +170,57 @@ export default function Reports() {
     };
   }, []);
 
+  useEffect(() => {
+    if (state.status !== 'ready' || mode !== 'road') {
+      return;
+    }
+    const selectedShow = showKey === 'ytd' ? null : parseReportShowKey(showKey);
+    const showSelection: ShowSelection = selectedShow?.sheetId ?? 'ytd';
+    const built = buildShowReport({
+      records: reportRecords(state.snapshot),
+      mappings: state.teams,
+      rep,
+      teamId,
+      teamLeads: reportTeamLeads(state.snapshot),
+      showSelection,
+      spreadsheetId: selectedShow?.spreadsheetId,
+      asOf: reportAsOf(new Date()),
+      missingShows: state.snapshot.missingShows,
+      outsideColumnRows: state.snapshot.shows.flatMap((show) => show.outsideColumnRows),
+      coverage: null,
+      coverages: state.snapshot.shows.map((show) => ({ showName: show.tab, coverage: show.coverage })),
+      presenter,
+      director,
+      headers: reportHeaders(state.snapshot),
+      payments,
+      officeStatus,
+    });
+    const groups = groupReportExceptions(built.exceptions);
+    const key = groups.map((group) => `${group.summary}:${group.count}`).join('|');
+    if (key === '' || loggedExceptions.current === key) {
+      return;
+    }
+    loggedExceptions.current = key;
+    for (const group of groups) {
+      void logQuietError(`reports/data-exception`, `${group.count}× ${group.summary}`, {
+        samples: group.samples.slice(0, 5),
+      });
+    }
+  }, [state, mode, showKey, rep, teamId, presenter, director, payments, officeStatus]);
+
   async function sync() {
     setSyncing(true);
     setSyncMessage(null);
     const result = await syncReportSnapshot();
-    const [snapshot, teams, confirmations, corrections] = await Promise.all([loadReportSnapshot(), loadConfirmedRoadTeams(), loadPaymentConfirmations(), loadActiveDealOfficeCorrections()]);
+    const [snapshot, teams, confirmations, corrections, finance] = await Promise.all([
+      loadReportSnapshot(),
+      loadConfirmedRoadTeams(),
+      loadPaymentConfirmations(),
+      loadActiveDealOfficeCorrections(),
+      loadDealOfficeFinance(),
+    ]);
     applyLoad(snapshot, teams, corrections);
-    setCorrectionMessage(corrections.state === 'ready' ? null : 'Office corrections could not be loaded. Report numbers show the saved manifest values.');
-    if (confirmations.state === 'ready') {
-      setPayments(reportPayments(confirmations.rows));
-      setOfficeStatus('ready');
-      setPaymentMessage(null);
-    } else {
-      setPayments([]);
-      setOfficeStatus('unavailable');
-      setPaymentMessage('Payment confirmations could not be loaded. Confirmed paid and canceled amounts are omitted.');
-    }
+    applySideLoads(confirmations, corrections, finance);
     setSyncMessage(result.state === 'ready' ? 'The saved report was updated.' : result.message);
     setSyncing(false);
   }
@@ -157,7 +235,7 @@ export default function Reports() {
   if (state.status === 'error' || state.status === 'empty') {
     return (
       <>
-        <PageHeader title="Reports" sub="Written sales from the saved report." actions={syncButton} />
+        <PageHeader title="Reports" actions={syncButton} />
         <p className="form-error" role="alert">{state.message}</p>
         {syncMessage ? <p className="small">{syncMessage}</p> : null}
       </>
@@ -205,44 +283,38 @@ export default function Reports() {
   const teamName = report.teams.find((team) => team.teamId === teamId)?.teamName ?? null;
   const title = mode === 'road' ? selectionTitle(showLabel, rep, teamName) : selectionTitle(showLabel, callTeam, null);
   const includedShows = mode === 'road' ? report.includedShows : callCenter.includedShows;
+  const financeSummary = summarizeOfficeFinance(
+    financeRows,
+    selected ? { spreadsheetId: selected.spreadsheetId, sheetId: selected.sheetId } : 'ytd',
+  );
+  const financeValue = (ready: string | null) =>
+    financeStatus === 'ready' && ready !== null ? ready : UNAVAILABLE_VALUE;
   const fullCancellation = officeMetric(
     report.officeStatus,
     report.reconciliation.deals === 0
-      ? 'Unavailable. No written deals.'
+      ? UNAVAILABLE_VALUE
       : formatPercent({ n: report.reconciliation.canceledDeals, d: 1 }, { n: report.reconciliation.deals, d: 1 }),
   );
   const fullPaidAverage = officeMetric(
     report.officeStatus,
     report.reconciliation.paidDeals === 0
-      ? 'Unavailable. No confirmed paid deals.'
+      ? UNAVAILABLE_VALUE
       : formatRationalCents(reduceRational(report.reconciliation.paidSalesCents, report.reconciliation.paidDeals)),
   );
   const repChoices = rep !== null && !report.repNames.includes(rep) ? [rep, ...report.repNames] : report.repNames;
 
   return (
     <>
-      <PageHeader
-        title="Reports"
-        sub="Written sales stay separate from Paid in Full contracts."
-        actions={syncButton}
-      />
+      <PageHeader title="Reports" actions={syncButton} />
       <p className="small">
-        Saved {new Date(state.snapshot.syncedAt).toLocaleString()}.{' '}
-        {state.snapshot.incomplete ? 'Coverage is incomplete.' : 'Coverage is complete for the saved shows.'}
-        {state.snapshot.snapshots.length > 1
-          ? ` ${state.snapshot.snapshots.length} manifests are included.`
-          : ''}
+        Saved {new Date(state.snapshot.syncedAt).toLocaleString()}
+        {state.snapshot.incomplete ? ' · Incomplete coverage' : ''}
       </p>
       {state.snapshot.access === 'delayed' ? (
-        <p className="small">
-          Aggregate numbers include completed reporting weeks through {state.snapshot.releaseThrough}. Newer weeks are not included.
-        </p>
+        <p className="small">Through {state.snapshot.releaseThrough}. Newer weeks are not included.</p>
       ) : null}
       {state.snapshot.lastFailure ? (
-        <p className="form-error" role="alert">
-          The latest sync failed: {state.snapshot.lastFailure.message} This report is still the save from{' '}
-          {new Date(state.snapshot.syncedAt).toLocaleString()}.
-        </p>
+        <p className="small">Sync failed: {state.snapshot.lastFailure.message}</p>
       ) : null}
       {syncMessage ? <p className="small">{syncMessage}</p> : null}
       <Card>
@@ -283,7 +355,7 @@ export default function Reports() {
           </Field>
           {mode === 'road' ? (
             <>
-              <Field label="Road team" hint="Uses a confirmed team name. Rep names still filter without an employee match.">
+              <Field label="Road team">
                 <select
                   aria-label="Road team"
                   value={teamId ?? 'all'}
@@ -322,7 +394,7 @@ export default function Reports() {
               </select>
             </Field>
           )}
-          <Field label="Presenter" hint="Show-level name from cell E12.">
+          <Field label="Presenter">
             <select aria-label="Presenter" value={presenter ?? 'all'} onChange={(event) => setPresenter(event.target.value === 'all' ? null : event.target.value)}>
               <option value="all">All presenters</option>
               {labeledNames(state.snapshot.shows, 'presenterName').map((name) => (
@@ -330,7 +402,7 @@ export default function Reports() {
               ))}
             </select>
           </Field>
-          <Field label="Director" hint="Uses the E12 presenter until the director source is confirmed.">
+          <Field label="Director">
             <select aria-label="Director" value={director ?? 'all'} onChange={(event) => setDirector(event.target.value === 'all' ? null : event.target.value)}>
               <option value="all">All directors</option>
               {labeledNames(state.snapshot.shows, 'directorName').map((name) => (
@@ -341,27 +413,30 @@ export default function Reports() {
         </form>
         {mode === 'road' && state.teamsUnavailable ? <p className="small">Road teams are unavailable.</p> : null}
         {mode === 'road' && !state.teamsUnavailable && report.teams.length === 0 ? (
-          <p className="small">No confirmed road teams. Rep names still come from the manifest.</p>
+          <p className="small">No confirmed road teams.</p>
         ) : null}
       </Card>
 
-      <Card title={title} sub={CONFIRMED_PAID_NOTE}>
-        {paymentMessage ? <p className="form-error" role="alert">{paymentMessage}</p> : null}
-        {correctionMessage ? <p className="form-error" role="alert">{correctionMessage}</p> : null}
+      <Card title={title}>
         {showSelection === 'ytd' ? (
           <p className="small">
-            Includes {includedShows.length === 0 ? 'no loaded shows' : includedShows.join(', ')}. The full year is not loaded.
+            {includedShows.length} loaded show{includedShows.length === 1 ? '' : 's'}. The full year is not loaded.
           </p>
         ) : null}
         {mode === 'road' ? (
-          <GroupMetrics group={report.selected} officeStatus={report.officeStatus} />
+          <GroupMetrics
+            financeStatus={financeStatus}
+            financeSummary={financeSummary}
+            group={report.selected}
+            officeStatus={report.officeStatus}
+          />
         ) : (
           <CallCenterMetrics metrics={callCenter.selected} reasons={callCenter.reasons} />
         )}
       </Card>
 
       {state.snapshot.missingShows.length > 0 ? (
-        <Card title="Tabs left out of the report">
+        <Card title="Tabs left out">
           <ul className="plain">
             {state.snapshot.missingShows.map((show) => (
               <li key={reportShowKey(show.spreadsheetId, show.sheetId)}><strong>{show.tab}.</strong> {show.reason}</li>
@@ -385,6 +460,7 @@ export default function Reports() {
                 ['NQ tours', String(report.reconciliation.nqTours)],
                 ['Written deals', String(report.reconciliation.deals)],
                 ['Written sales', formatCents(report.reconciliation.salesCents)],
+                ['Amount collected', financeValue(financeSummary.collectedCents !== null ? formatCents(financeSummary.collectedCents) : null)],
                 ['Confirmed paid deals', officeMetric(report.officeStatus, String(report.reconciliation.paidDeals))],
                 ['Confirmed paid sales', officeMetric(report.officeStatus, formatCents(report.reconciliation.paidSalesCents))],
                 ['Late confirmed sales, already included above', officeMetric(report.officeStatus, formatCents(report.reconciliation.lateSalesCents))],
@@ -393,39 +469,22 @@ export default function Reports() {
                 ['Canceled sales', officeMetric(report.officeStatus, formatCents(report.reconciliation.canceledSalesCents))],
                 ['Cancellation percentage', fullCancellation],
                 ['Average confirmed paid sale', fullPaidAverage],
+                ['Paid-off deeds', financeValue(financeSummary.paidOffCount !== null ? String(financeSummary.paidOffCount) : null)],
+                ['Loan deeds', financeValue(financeSummary.mortgagedCount !== null ? String(financeSummary.mortgagedCount) : null)],
+                ['PAC', financeValue(financeSummary.pacCents !== null ? formatCents(financeSummary.pacCents) : null)],
+                ['Payment method', financeValue(
+                  financeSummary.paymentMethods.length > 0
+                    ? financeSummary.paymentMethods.map((item) => `${item.method} (${item.count})`).join(', ')
+                    : null,
+                )],
                 ['Allocated written sales', formatCents(report.reconciliation.allocatedSalesCents)],
                 ['Unallocated written sales', formatCents(report.reconciliation.unallocatedSalesCents)],
               ]} />
-              <p className="small">
-                Close percentage = written deal credit ÷ tour credit for that category. Confirmed paid sales are not added to that percentage. POP and NQ percentages use attended tour credit. Average written sale = written sales ÷ written deal credit. Cancellation percentage = canceled deal credit ÷ written deal credit. Canceled deals are not confirmed paid. Average confirmed paid sale = confirmed paid sales ÷ confirmed paid deal credit.
-              </p>
-              <h3>Data exceptions</h3>
-              {report.exceptions.length === 0 ? <Empty>No data exceptions.</Empty> : (
-                <ul className="plain">
-                  {report.exceptions.map((exception, index) => (
-                    <li key={`${exception.sheetId ?? ''}-${exception.sourceRow}-${exception.bookingId}-${index}`}>
-                      {exception.sourceRow > 0 ? `Row ${exception.sourceRow}` : 'Read'}
-                      {exception.bookingId !== '' ? `, booking ${exception.bookingId}` : ''}: {exception.reason}
-                      {exception.salesCents > 0 ? ` ${formatCents(exception.salesCents)} remains in the written sale total.` : ''}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <h3>Not in this report</h3>
-              <ul className="plain">
-                {unavailableReportMetrics.map((metric) => (
-                  <li key={metric.name}>
-                    <strong>{metric.name}.</strong> {unavailableNeed(metric)}
-                  </li>
-                ))}
-              </ul>
             </>
           ) : (
-            <p className="small muted">{report.exceptions.length} data exceptions are available.</p>
+            <p className="small muted">Show totals and office finance</p>
           )}
         </Card>
-      ) : state.snapshot.shows.some((show) => show.coverage === null || !show.coverage.complete) ? (
-        <p className="small">Full-tab coverage is not confirmed.</p>
       ) : null}
     </>
   );
@@ -436,10 +495,22 @@ function ratioLabel(part: MetricGroup['tours'], whole: MetricGroup['tours'], emp
   return formatPercent(part, whole);
 }
 
-function GroupMetrics({ group, officeStatus }: { group: MetricGroup; officeStatus: 'ready' | 'unavailable' }) {
+function GroupMetrics({
+  group,
+  officeStatus,
+  financeStatus,
+  financeSummary,
+}: {
+  group: MetricGroup;
+  officeStatus: 'ready' | 'unavailable';
+  financeStatus: 'ready' | 'unavailable';
+  financeSummary: ReturnType<typeof summarizeOfficeFinance>;
+}) {
   const average = averageWrittenSale(group);
   const paidAverage = averageConfirmedPaidSale(group);
   const cancellation = cancellationPercentage(group);
+  const financeValue = (ready: string | null) =>
+    financeStatus === 'ready' && ready !== null ? ready : UNAVAILABLE_VALUE;
   return (
     <MetricList rows={[
       ['Tours', formatRational(group.tours)],
@@ -448,34 +519,43 @@ function GroupMetrics({ group, officeStatus }: { group: MetricGroup; officeStatu
       ['NQ tours', formatRational(group.nqTours)],
       ['Written deals', formatRational(group.deals)],
       ['Written sales', formatRationalCents(group.sales)],
+      ['Amount collected', financeValue(financeSummary.collectedCents !== null ? formatCents(financeSummary.collectedCents) : null)],
       ['Confirmed paid deals', officeMetric(officeStatus, formatRational(group.paidDeals))],
       ['Confirmed paid sales', officeMetric(officeStatus, formatRationalCents(group.paidSales))],
       ['Late confirmed sales, already included above', officeMetric(officeStatus, formatRationalCents(group.lateSales))],
       ['Confirmed sales with no confirmation time, already included above', officeMetric(officeStatus, formatRationalCents(group.untimedPaidSales))],
       ['Canceled deals', officeMetric(officeStatus, formatRational(group.canceledDeals))],
       ['Canceled sales', officeMetric(officeStatus, formatRationalCents(group.canceledSales))],
-      ['Cancellation percentage', officeMetric(officeStatus, cancellation ?? 'Unavailable. No written deals.')],
-      ['Average confirmed paid sale', officeMetric(officeStatus, paidAverage === null ? 'Unavailable. No confirmed paid deals.' : formatRationalCents(paidAverage))],
-      ['Close percentage, all attended', ratioLabel(group.deals, group.tours, 'Unavailable. No attended tours.')],
-      ['Close percentage, YES', ratioLabel(group.yesDeals, group.yesTours, 'Unavailable. No YES tours.')],
-      ['Close percentage, POP', ratioLabel(group.popDeals, group.popTours, 'Unavailable. No POP tours.')],
-      ['Close percentage, NQ', ratioLabel(group.nqDeals, group.nqTours, 'Unavailable. No NQ tours.')],
-      ['POP percentage', ratioLabel(group.popTours, group.tours, 'Unavailable. No attended tours.')],
-      ['NQ percentage', ratioLabel(group.nqTours, group.tours, 'Unavailable. No attended tours.')],
-      ['Average written sale', average === null ? 'Unavailable. No written deals.' : formatRationalCents(average)],
+      ['Cancellation percentage', officeMetric(officeStatus, cancellation ?? UNAVAILABLE_VALUE)],
+      ['Average confirmed paid sale', officeMetric(officeStatus, paidAverage === null ? UNAVAILABLE_VALUE : formatRationalCents(paidAverage))],
+      ['Paid-off deeds', financeValue(financeSummary.paidOffCount !== null ? String(financeSummary.paidOffCount) : null)],
+      ['Loan deeds', financeValue(financeSummary.mortgagedCount !== null ? String(financeSummary.mortgagedCount) : null)],
+      ['PAC', financeValue(financeSummary.pacCents !== null ? formatCents(financeSummary.pacCents) : null)],
+      ['Payment method', financeValue(
+        financeSummary.paymentMethods.length > 0
+          ? financeSummary.paymentMethods.map((item) => `${item.method} (${item.count})`).join(', ')
+          : null,
+      )],
+      ['Close percentage, all attended', ratioLabel(group.deals, group.tours, UNAVAILABLE_VALUE)],
+      ['Close percentage, YES', ratioLabel(group.yesDeals, group.yesTours, UNAVAILABLE_VALUE)],
+      ['Close percentage, POP', ratioLabel(group.popDeals, group.popTours, UNAVAILABLE_VALUE)],
+      ['Close percentage, NQ', ratioLabel(group.nqDeals, group.nqTours, UNAVAILABLE_VALUE)],
+      ['POP percentage', ratioLabel(group.popTours, group.tours, UNAVAILABLE_VALUE)],
+      ['NQ percentage', ratioLabel(group.nqTours, group.tours, UNAVAILABLE_VALUE)],
+      ['Average written sale', average === null ? UNAVAILABLE_VALUE : formatRationalCents(average)],
     ]} />
   );
 }
 
 function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCounts; reasons: { yes: TourReasonCategory; pop: TourReasonCategory; nq: TourReasonCategory } }) {
   const rate = callCenterShowRate(metrics);
-  const share = (part: number) => callCenterShare(part, metrics.shown) ?? 'Unavailable. No shown tours.';
+  const share = (part: number) => callCenterShare(part, metrics.shown) ?? UNAVAILABLE_VALUE;
   return (
     <>
       <MetricList rows={[
         ['Confirmed appointments', String(metrics.confirmed)],
         ['Shown tours', String(metrics.shown)],
-        ['Show rate', rate ?? 'Unavailable. No confirmed appointments.'],
+        ['Show rate', rate ?? UNAVAILABLE_VALUE],
         ['YES tours', String(metrics.yes)],
         ['POP tours', String(metrics.pop)],
         ['NQ tours', String(metrics.nq)],
@@ -483,11 +563,10 @@ function CallCenterMetrics({ metrics, reasons }: { metrics: CallCenterMetricCoun
         ['POP %', share(metrics.pop)],
         ['NQ %', share(metrics.nq)],
         ['Purchase %', share(metrics.purchases)],
-        ['Confirmed paid sales', 'Listed with road reps. This view keeps written purchase counts.'],
       ]} />
-      <ReasonBreakdown title="YES tour reasons" category={reasons.yes} noneMessage="Unavailable. No YES tours." />
-      <ReasonBreakdown title="POP tour reasons" category={reasons.pop} noneMessage="Unavailable. No POP tours." />
-      <ReasonBreakdown title="NQ tour reasons" category={reasons.nq} noneMessage="Unavailable. No NQ tours." />
+      <ReasonBreakdown title="YES tour reasons" category={reasons.yes} noneMessage={UNAVAILABLE_VALUE} />
+      <ReasonBreakdown title="POP tour reasons" category={reasons.pop} noneMessage={UNAVAILABLE_VALUE} />
+      <ReasonBreakdown title="NQ tour reasons" category={reasons.nq} noneMessage={UNAVAILABLE_VALUE} />
     </>
   );
 }
@@ -501,13 +580,6 @@ function ReasonBreakdown({ title, category, noneMessage }: { title: string; cate
       {view.lines.length > 0 ? <MetricList rows={view.lines.map((line) => [line.reason, line.value])} /> : null}
     </>
   );
-}
-
-function unavailableNeed(metric: { name: string; needs: string }): string {
-  if (metric.name === 'Amount collected') {
-    return 'Needs money collected. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.';
-  }
-  return `Needs ${metric.needs}`;
 }
 
 function MetricList({ rows }: { rows: readonly (readonly [string, string])[] }) {

@@ -51,6 +51,7 @@ export default function Errors() {
           <strong>{r.code}</strong> · {formatDateTime(r.created_at)} · {r.area}
         </button>{' '}
         <Badge tone={r.status === 'open' ? 'red' : 'grey'}>{r.status}</Badge>
+        {(r.occurrence_count ?? 1) > 1 ? <span className="small"> · {r.occurrence_count} times</span> : null}
         <div className="small">{r.message}</div>
         {open === r.id && (
           <pre className="diag">{`User: ${personName(r.person_id)}\nPage: ${r.url ?? ''}\nBrowser: ${r.user_agent ?? ''}${r.details ? `\n${JSON.stringify(r.details, null, 2)}` : ''}`}</pre>

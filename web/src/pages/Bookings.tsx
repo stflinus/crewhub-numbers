@@ -75,7 +75,6 @@ export default function Bookings() {
     <>
       <PageHeader
         title="Bookings"
-        sub="Every rep's tour bookings from the master manifest. The manifest refreshes about every 10 minutes."
         actions={
           <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load(filters.window)}>
             Refresh
@@ -256,7 +255,6 @@ function BookingDetail({ row, onClose }: { row: BookingRow; onClose: () => void 
           </span>
         ))}
       </dl>
-      <p className="small">Change bookings in the rep's manifest. This list updates from the master manifest.</p>
     </Modal>
   );
 }

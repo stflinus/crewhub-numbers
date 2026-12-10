@@ -41,6 +41,12 @@ import {
   type ExpenseWorkspace,
 } from '../lib/load-expenses';
 import {
+  alreadySubmittedMessage,
+  draftSubmissionForWeek,
+  filedSubmissionForWeek,
+  fileNoExpensesDeclaration,
+} from '../lib/expense-reminder-actions';
+import {
   EXPENSE_RULES,
   expenseEventLabel,
   expenseLinesTotal,
@@ -48,6 +54,7 @@ import {
   expenseReceiptAttached,
   expenseSubmissionStatusText,
   type ExpenseCompliance,
+  type ExpenseComplianceWeek,
   type ExpenseSubmission,
 } from '../lib/parse-expenses';
 import { buildReimbursementPdf, REIMBURSEMENT_ROW_COUNT } from '../lib/reimbursement-pdf';
@@ -84,6 +91,7 @@ export function ExpenseHome() {
   const [extraStart, setExtraStart] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'lines' | 'none'>('lines');
+  const [reminderNoneWeek, setReminderNoneWeek] = useState<ExpenseComplianceWeek | null>(null);
   const [typedItems, setTypedItems] = useState<string[] | null>(null);
   const [occupiedRows, setOccupiedRows] = useState<boolean[] | null>(null);
   const [previews, setPreviews] = useState<Record<string, string>>({});
@@ -298,6 +306,42 @@ export function ExpenseHome() {
     setMessage(`Removed the receipt.${leftover}`);
   }
 
+  async function declareNoExpensesFromReminder(item: ExpenseComplianceWeek) {
+    if (!me) throw new Error('Sign in again before filing this week.');
+    const submitted = await fileNoExpensesDeclaration({
+      weekStart: item.weekStart,
+      contractorName: me.full_name,
+      today: chicagoCivilDate(new Date()),
+      existingDraft: draftSubmissionForWeek(workspace?.submissions ?? [], item.weekStart),
+      saveExpenseDraft,
+      saveExpenseFormPdf,
+      submitExpense,
+      uploadExpenseForm: (bytes) => uploadExpenseForm(me.id, bytes),
+    });
+    setReminderNoneWeek(null);
+    setMessage(
+      submitted.declaration === 'none'
+        ? `Submitted ${formatRange(item.weekStart, item.weekEnd)} with no expenses. The reminder was cleared.`
+        : 'Submitted. This is not an approved reimbursement.',
+    );
+  }
+
+  function verifyAlreadySubmitted(item: ExpenseComplianceWeek) {
+    const label = formatRange(item.weekStart, item.weekEnd);
+    const filed = filedSubmissionForWeek(workspace?.submissions ?? [], item.weekEnd);
+    setError(null);
+    setHistory(false);
+    setHistoryId(null);
+    if (filed) {
+      void load().then(() => {
+        setMessage(alreadySubmittedMessage(true, label));
+      });
+      return;
+    }
+    setExtraStart(null);
+    setMessage(alreadySubmittedMessage(false, label));
+  }
+
   async function requestFiling(kind: 'lines' | 'none') {
     if (!me || !week || !pdfRef.current) {
       setError('The reimbursement form is still loading. Wait for it to appear, then try again.');
@@ -375,10 +419,45 @@ export function ExpenseHome() {
       {shownCompliance && shownCompliance.reminders.length > 0 && (
         <Card title="Overdue reminder">
           {shownCompliance.reminders.map((item) => (
-            <Text key={item.weekEnd} style={s.body}>{formatRange(item.weekStart, item.weekEnd)} is {item.daysOverdue} days overdue. Access locks at twelve days.</Text>
+            <View key={item.weekEnd} style={{ marginTop: 8 }}>
+              <Text style={s.body}>{formatRange(item.weekStart, item.weekEnd)} is {item.daysOverdue} days overdue. Access locks at twelve days.</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                <Button
+                  title="No expenses to report"
+                  kind="ghost"
+                  small
+                  disabled={busy}
+                  onPress={() => setReminderNoneWeek(item)}
+                />
+                <Button
+                  title="Already submitted"
+                  kind="ghost"
+                  small
+                  disabled={busy}
+                  onPress={() => verifyAlreadySubmitted(item)}
+                />
+              </View>
+            </View>
           ))}
         </Card>
       )}
+      <Modal visible={Boolean(reminderNoneWeek)} animationType="slide" onRequestClose={() => setReminderNoneWeek(null)}>
+        <Screen>
+          <Text style={s.h1}>Declare no expenses</Text>
+          <Text style={s.body}>
+            Sign and submit as {me?.full_name}? This records {me?.full_name} as the signature and {today} as the signature date for {reminderNoneWeek ? formatRange(reminderNoneWeek.weekStart, reminderNoneWeek.weekEnd) : 'this week'}. This files the week with no expenses. Approval stays separate.
+          </Text>
+          <Button
+            title={busy ? 'Submitting…' : 'Confirm no expenses'}
+            disabled={busy || !me}
+            onPress={() => {
+              if (!reminderNoneWeek) return;
+              void run(() => declareNoExpensesFromReminder(reminderNoneWeek));
+            }}
+          />
+          <Button title="Cancel" kind="ghost" disabled={busy} onPress={() => setReminderNoneWeek(null)} />
+        </Screen>
+      </Modal>
       {message && <Text accessibilityLiveRegion="polite" style={s.body}>{message}</Text>}
       {error && <Text accessibilityRole="alert" style={[s.body, { color: C.red }]}>{error}</Text>}
       {!workspace ? (error ? null : <Loading />) : (

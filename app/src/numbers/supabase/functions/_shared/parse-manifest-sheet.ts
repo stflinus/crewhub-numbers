@@ -61,6 +61,11 @@ export type ManifestRecord = {
   salesman: string;
   salePrice: string;
   popNqReason: string;
+  /**
+   * Master Manifest column C for this tour. Presenter/podium is the same person for now.
+   * Omitted on cloned-tab rows that still use the show header. Blank means unassigned.
+   */
+  director?: string;
   /** False when a saved report was stored before the POP/NQ reason cell was kept. Omitted means the cell was read. */
   tourReasonCaptured?: boolean;
   notes: string;

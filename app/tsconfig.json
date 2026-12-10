@@ -6,6 +6,9 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@crewhub/lib/*": [
+        "./src/numbers/lib/*"
       ]
     }
   },

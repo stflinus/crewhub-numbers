@@ -1,6 +1,6 @@
-import type { TabCoverage } from '../supabase/functions/_shared/manifest-source';
-import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet';
-import { commissionPaymentTiming, commissionWeek } from './commission-cutoff';
+import type { TabCoverage } from '../supabase/functions/_shared/manifest-source.ts';
+import type { ManifestRecord } from '../supabase/functions/_shared/parse-manifest-sheet.ts';
+import { commissionPaymentTiming, commissionWeek } from './commission-cutoff.ts';
 
 export type Rational = { n: number; d: number };
 
@@ -32,15 +32,15 @@ export type UnavailableMetric = {
 export const unavailableReportMetrics: readonly UnavailableMetric[] = [
   {
     name: 'Amount collected',
-    needs: 'Money collected. AMOUNT is the sale price. Confirmed paid sales are the full sale price of Paid in Full contracts, kept separate from written sales.',
+    needs: 'Office-entered money collected on the deal. Provisional until Base44 collection is verified.',
   },
   {
     name: 'Deed, loan, and PAC',
-    needs: 'Deed count and loan fields. The unexplained mr flag is ignored.',
+    needs: 'Office-entered paid-off and mortgaged deed counts. PAC is calculated from those deeds.',
   },
   {
     name: 'Payment method',
-    needs: 'A payment method. The manifest does not have one.',
+    needs: 'Office-entered payment method on the deal. Provisional until Base44 is verified.',
   },
 ];
 
@@ -58,12 +58,20 @@ export type ReportException = {
   sheetId?: number;
 };
 
+export type ReportExceptionGroup = {
+  summary: string;
+  count: number;
+  salesCents: number;
+  samples: ReportException[];
+};
+
 export type ShowTaggedRecord = ManifestRecord & {
   spreadsheetId?: string;
   sheetId?: number;
   showName?: string;
   showStart?: string | null;
   showEnd?: string | null;
+  eventDate?: string | null;
 };
 
 export type ShowSelection = 'combined' | 'ytd' | number;
@@ -167,25 +175,190 @@ type TokenRead = {
   problem: 'blank' | 'empty' | 'duplicate' | 'more-than-four' | null;
 };
 
+function titleCaseRep(token: string): string {
+  return token
+    .split(' ')
+    .map((word) => {
+      const lower = word.toLocaleLowerCase('en-US');
+      return lower.charAt(0).toLocaleUpperCase('en-US') + lower.slice(1);
+    })
+    .join(' ');
+}
+
+/** One salesman token from column Y. A single letter stays uppercase. Taylor W stays one name. */
+export function normalizeSalesmanToken(token: string): string {
+  const trimmed = token.trim().replace(/\s+/g, ' ');
+  if (/^[\p{L}]$/u.test(trimmed)) {
+    return trimmed.toLocaleUpperCase('en-US');
+  }
+  const titled = titleCaseRep(trimmed);
+  if (isRepName(trimmed) || isRepName(titled)) {
+    return titled;
+  }
+  return trimmed;
+}
+
+const FAIRFAX_LETTER_PREVIEW: Readonly<Record<string, string>> = {
+  C: 'Collin',
+  W: 'Will',
+  K: 'Kyle',
+};
+
+function fairfaxNovember11Show(record: ShowTaggedRecord): boolean {
+  const label = `${record.location} ${record.showName ?? ''}`;
+  if (!label.includes('Fairfax, Virginia')) {
+    return false;
+  }
+  if (record.eventDate) {
+    return record.eventDate === '2026-11-11' || record.eventDate === '2026-11-12';
+  }
+  const start = record.showStart ?? '';
+  const end = record.showEnd ?? '';
+  return start !== '' && end !== '' && start >= '2026-11-11' && end <= '2026-11-12';
+}
+
+/** Reporting preview only. It does not create an employee assignment or a commission payment. */
+export function provisionalFairfaxPreview(record: ShowTaggedRecord, parsed: TokenRead): TokenRead & { provisional: boolean } {
+  if (!fairfaxNovember11Show(record) || parsed.problem !== null) {
+    return { ...parsed, provisional: false };
+  }
+  let mapped = false;
+  const tokens = parsed.tokens.map((token) => {
+    const name = FAIRFAX_LETTER_PREVIEW[token];
+    if (!name) {
+      return token;
+    }
+    mapped = true;
+    return name;
+  });
+  if (!mapped) {
+    return { tokens, problem: null, provisional: false };
+  }
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const key = token.toLocaleLowerCase('en-US');
+    if (seen.has(key)) {
+      return { tokens, problem: 'duplicate', provisional: false };
+    }
+    seen.add(key);
+  }
+  return { tokens, problem: null, provisional: true };
+}
+
+/** Split salesman text on /, \, &, commas, and "and". Spaces alone keep Taylor W as one name. */
+export function splitSalesmanParts(source: string): string[] {
+  return source.split(/[/\\&,]|\s+and\s+/i).map((part) => part.trim());
+}
+
 export function readSalesmanTokens(source: string): TokenRead {
   if (source.trim() === '') {
     return { tokens: [], problem: 'blank' };
   }
-  const tokens = source.split(/[/\\&]/).map((part) => part.trim());
-  if (tokens.some((token) => token === '')) {
-    return { tokens: tokens.filter((token) => token !== ''), problem: 'empty' };
+  const parts = splitSalesmanParts(source);
+  if (parts.some((token) => token === '')) {
+    return { tokens: parts.filter((token) => token !== '').map((token) => normalizeSalesmanToken(token)), problem: 'empty' };
   }
+  const tokens = parts.map((token) => normalizeSalesmanToken(token));
   const seen = new Set<string>();
   for (const token of tokens) {
-    if (seen.has(token)) {
+    const key = token.toLocaleLowerCase('en-US');
+    if (seen.has(key)) {
       return { tokens, problem: 'duplicate' };
     }
-    seen.add(token);
+    seen.add(key);
   }
   if (tokens.length > 4) {
     return { tokens, problem: 'more-than-four' };
   }
   return { tokens, problem: null };
+}
+
+/** Collapse repetitive row-level warnings into countable groups for the Reports UI. */
+export function groupReportExceptions(exceptions: readonly ReportException[]): ReportExceptionGroup[] {
+  const groups = new Map<string, ReportExceptionGroup>();
+  for (const exception of exceptions) {
+    const summary = exceptionSummary(exception.reason);
+    const existing = groups.get(summary);
+    if (existing) {
+      existing.count += 1;
+      existing.salesCents += exception.salesCents;
+      if (existing.samples.length < 5) {
+        existing.samples.push(exception);
+      }
+      continue;
+    }
+    groups.set(summary, {
+      summary,
+      count: 1,
+      salesCents: exception.salesCents,
+      samples: [exception],
+    });
+  }
+  return [...groups.values()].sort((left, right) => right.count - left.count || left.summary.localeCompare(right.summary));
+}
+
+function exceptionSummary(reason: string): string {
+  if (reason.includes('Presenter is not a column on the Master tab')) {
+    return 'Presenter is not a column on the Master tab.';
+  }
+  if (reason.includes('Director is not one name for this location')) {
+    return 'Director is not one name for a location (column C).';
+  }
+  if (reason.includes('Director is blank')) {
+    return 'Director is blank for a location (column C).';
+  }
+  if (reason.includes('No participating rep')) {
+    return 'No participating rep. Rows stay in the show total.';
+  }
+  if (reason.includes('empty name')) {
+    return 'A salesman separator produced an empty name. Sales stay in the show total.';
+  }
+  if (reason.includes('repeated in the cell')) {
+    return 'A salesman name is repeated in the cell. Sales stay in the show total.';
+  }
+  if (reason.includes('More than four salesman names')) {
+    return 'More than four salesman names. Sales stay in the show total.';
+  }
+  if (reason.includes('unresolved split')) {
+    return 'Letter-only salesman splits are unresolved. Sales stay in the show total.';
+  }
+  if (reason.includes('not a rep name') || reason.includes('are not rep names')) {
+    return 'Salesman text is not a rep name. Shares stay in the show total.';
+  }
+  if (reason.includes('sale amount is not a positive amount') || reason.includes('sale amount is missing or not a positive amount')) {
+    return 'Sale amount is present but not a positive amount. Rows stay out of written deals.';
+  }
+  if (reason.includes('Team lead')) {
+    return 'Team lead is missing or ambiguous. Blank salesman rows stay in the show total.';
+  }
+  if (reason.includes('outside the mapped') || reason.includes('outside columns')) {
+    return 'A value outside the mapped booking columns was read.';
+  }
+  if (reason.includes('not confirmed to cover the whole tab')) {
+    return 'Tab coverage is incomplete for one or more shows.';
+  }
+  if (reason.includes('has no show date')) {
+    return 'One or more loaded shows have no show date and stay out of YTD.';
+  }
+  if (reason.includes('is not in this read')) {
+    return 'One or more verified shows are missing from this read.';
+  }
+  if (reason.includes('Paid in Full contract is not an attended tour')) {
+    return 'Paid in Full contracts without an attended tour row were not added to confirmed paid sales.';
+  }
+  if (reason.includes('payment confirmation was returned')) {
+    return 'Conflicting payment confirmations were not counted.';
+  }
+  if (reason.includes('confirmed paid sale price differs') || reason.includes('office sale price differs')) {
+    return 'Office sale price differs from the written sale price. Amounts stay separate.';
+  }
+  if (reason.includes('Fairfax, Virginia')) {
+    return reason;
+  }
+  if (reason.includes('Presenter and director were not in this saved report')) {
+    return 'Presenter and director were not in this saved report.';
+  }
+  return reason;
 }
 
 const NOTE_WORDS = new Set([
@@ -224,6 +397,9 @@ const NOTE_WORDS = new Set([
 /** A salesman token that can be offered as a rep. Notes and sentences are not names. */
 export function isRepName(token: string): boolean {
   const trimmed = token.trim();
+  if (/^[\p{L}]$/u.test(trimmed)) {
+    return false;
+  }
   if (!/^[\p{L}]+(?:['’-][\p{L}]+)*(?: [\p{L}]+(?:['’-][\p{L}]+)*){0,2}$/u.test(trimmed)) {
     return false;
   }
@@ -243,16 +419,6 @@ function simpleTitleCase(token: string): boolean {
     const lower = word.toLocaleLowerCase('en-US');
     return word === lower.charAt(0).toLocaleUpperCase('en-US') + lower.slice(1);
   });
-}
-
-function titleCaseRep(token: string): string {
-  return token
-    .split(' ')
-    .map((word) => {
-      const lower = word.toLocaleLowerCase('en-US');
-      return lower.charAt(0).toLocaleUpperCase('en-US') + lower.slice(1);
-    })
-    .join(' ');
 }
 
 function lettersAndSpaces(token: string): boolean {
@@ -377,12 +543,21 @@ export function averageConfirmedPaidSale(group: MetricGroup): Rational | null {
   return reduceRational(group.paidSales.n * group.paidDeals.d, group.paidSales.d * group.paidDeals.n);
 }
 
-export const OFFICE_STATUS_UNAVAILABLE = 'Unavailable. Office deal status could not be loaded.';
-export const TOUR_REASON_NOT_STORED = 'Unavailable. Tour reasons were not stored in this saved report.';
+export const OFFICE_STATUS_UNAVAILABLE = '—';
+export const TOUR_REASON_NOT_STORED = '—';
 export const UNSPECIFIED_TOUR_REASON = 'Unspecified';
+export const UNAVAILABLE_VALUE = '—';
 
 export function officeMetric(status: 'ready' | 'unavailable', ready: string): string {
   return status === 'ready' ? ready : OFFICE_STATUS_UNAVAILABLE;
+}
+
+/** Show a dash when a metric is not available, instead of a misleading zero or long explanation. */
+export function unavailableDash(ready: string | null | undefined): string {
+  if (ready == null || ready === '' || ready.startsWith('Unavailable')) {
+    return UNAVAILABLE_VALUE;
+  }
+  return ready;
 }
 
 function repAllowed(
@@ -466,6 +641,12 @@ export function callCenterTeamName(team: string): string {
   return trimmed === '' ? UNASSIGNED_CALL_CENTER_TEAM : trimmed;
 }
 
+/** One representative name. The text is not split, and a blank stays Unassigned. */
+export function callCenterRepresentativeName(caller: string): string {
+  const trimmed = caller.trim();
+  return trimmed === '' ? UNASSIGNED_CALL_CENTER_TEAM : trimmed;
+}
+
 export function isConfirmedAppointment(confCxl: string): boolean {
   return confCxl.trim() === 'CONF';
 }
@@ -490,10 +671,11 @@ export function buildCallCenterReport(input: {
   spreadsheetId?: string;
   asOf?: string;
   team?: string | null;
+  representative?: string | null;
   presenter?: string | null;
   director?: string | null;
   headers?: readonly ShowHeaderAssignment[];
-}): { teamNames: string[]; selected: CallCenterMetrics; includedShows: string[]; reasons: TourReasonReport } {
+}): { teamNames: string[]; representativeNames: string[]; selected: CallCenterMetrics; includedShows: string[]; reasons: TourReasonReport } {
   const selection = input.showSelection ?? 'ytd';
   const asOf = input.asOf ?? '2026-11-29';
   const headers = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
@@ -501,6 +683,7 @@ export function buildCallCenterReport(input: {
     includeRecord(record, selection, asOf, input.spreadsheetId, headers, input.presenter ?? null, input.director ?? null),
   );
   const names = new Set<string>();
+  const representatives = new Set<string>();
   const showNames = new Set<string>();
   const selected: CallCenterMetrics = { confirmed: 0, shown: 0, yes: 0, pop: 0, nq: 0, purchases: 0 };
   const reasonBuckets: Record<'YES' | 'POP' | 'NQ', Map<string, number>> = {
@@ -524,8 +707,13 @@ export function buildCallCenterReport(input: {
       showNames.add(record.showName);
     }
     const team = callCenterTeamName(record.team);
+    const representative = callCenterRepresentativeName(record.callerName);
     names.add(team);
+    representatives.add(representative);
     if (input.team != null && team !== input.team) {
+      continue;
+    }
+    if (input.representative != null && representative !== input.representative) {
       continue;
     }
     if (isConfirmedAppointment(record.confCxl)) {
@@ -571,8 +759,13 @@ export function buildCallCenterReport(input: {
   if (names.has(UNASSIGNED_CALL_CENTER_TEAM)) {
     teamNames.push(UNASSIGNED_CALL_CENTER_TEAM);
   }
+  const representativeNames = [...representatives].filter((name) => name !== UNASSIGNED_CALL_CENTER_TEAM).sort((left, right) => left.localeCompare(right));
+  if (representatives.has(UNASSIGNED_CALL_CENTER_TEAM)) {
+    representativeNames.push(UNASSIGNED_CALL_CENTER_TEAM);
+  }
   return {
     teamNames,
+    representativeNames,
     selected,
     includedShows: [...showNames].sort((left, right) => left.localeCompare(right)),
     reasons: {
@@ -608,7 +801,21 @@ function headerFor(
   return headers.get(headerKey(record.spreadsheetId, record.sheetId));
 }
 
+/**
+ * Master column C is per tour. When a record carries `director`, that name is both
+ * director and podium presenter for the tour. Cloned tabs without the field still
+ * use the show header.
+ */
+function tourRoleName(record: ShowTaggedRecord, headerName: string | null | undefined): string | null {
+  if (typeof record.director === 'string') {
+    const trimmed = record.director.trim();
+    return trimmed === '' ? null : trimmed;
+  }
+  return headerName ?? null;
+}
+
 function matchesRoleFilter(
+  record: ShowTaggedRecord,
   header: ShowHeaderAssignment | undefined,
   presenter: string | null,
   director: string | null,
@@ -616,13 +823,10 @@ function matchesRoleFilter(
   if (presenter === null && director === null) {
     return true;
   }
-  if (!header) {
+  if (presenter !== null && tourRoleName(record, header?.presenterName) !== presenter) {
     return false;
   }
-  if (presenter !== null && header.presenterName !== presenter) {
-    return false;
-  }
-  if (director !== null && header.directorName !== director) {
+  if (director !== null && tourRoleName(record, header?.directorName) !== director) {
     return false;
   }
   return true;
@@ -637,7 +841,7 @@ function includeRecord(
   presenter: string | null,
   director: string | null,
 ): boolean {
-  if (!matchesRoleFilter(headerFor(record, headers), presenter, director)) {
+  if (!matchesRoleFilter(record, headerFor(record, headers), presenter, director)) {
     return false;
   }
   if (selection === 'combined') {
@@ -750,6 +954,7 @@ export function buildShowReport(input: {
   };
 
   const exceptions: ReportException[] = [];
+  let provisionalFairfaxRows = 0;
   const selection = input.showSelection ?? 'combined';
   const asOf = input.asOf ?? '2026-11-29';
   const headerMap = new Map((input.headers ?? []).map((header) => [headerKey(header.spreadsheetId, header.sheetId), header]));
@@ -788,7 +993,7 @@ export function buildShowReport(input: {
   if (selection === 'ytd') {
     const undated = new Set<string>();
     for (const record of input.records) {
-      if (!matchesRoleFilter(headerFor(record, headerMap), presenter, director)) {
+      if (!matchesRoleFilter(record, headerFor(record, headerMap), presenter, director)) {
         continue;
       }
       if (typeof record.showStart !== 'string') {
@@ -826,27 +1031,29 @@ export function buildShowReport(input: {
   }
   const leadByKey = new Map<string, { name: string | null; problem: 'missing' | 'ambiguous' | null }>();
   for (const [key, cell] of leadCells) {
+    // Master has no team-lead cell. Null means the source does not provide one — do not invent E12 warnings.
+    if (cell == null) {
+      leadByKey.set(key, { name: null, problem: null });
+      continue;
+    }
     const lead = teamLeadName(cell);
     leadByKey.set(key, lead);
     const showName = included.find((record) => leadKey(record) === key)?.showName;
     const prefix = showName ? `${showName}: ` : '';
     if (lead.problem === 'missing') {
       exceptions.push({
-        sourceRow: 12,
+        sourceRow: 0,
         bookingId: '',
         sheetId: sheetIdFromLeadKey(key),
-        reason:
-          typeof cell === 'string'
-            ? `${prefix}Team lead cell E12 is empty. Blank salesman rows stay in the show total.`
-            : `${prefix}Team lead cell E12 is not in this read. Blank salesman rows stay in the show total.`,
+        reason: `${prefix}Team lead is blank. Blank salesman rows stay in the show total.`,
         salesCents: 0,
       });
     } else if (lead.problem === 'ambiguous') {
       exceptions.push({
-        sourceRow: 12,
+        sourceRow: 0,
         bookingId: '',
         sheetId: sheetIdFromLeadKey(key),
-        reason: `${prefix}Team lead cell E12 does not name one lead. Blank salesman rows stay in the show total.`,
+        reason: `${prefix}Team lead does not name one lead. Blank salesman rows stay in the show total.`,
         salesCents: 0,
       });
     }
@@ -913,16 +1120,20 @@ export function buildShowReport(input: {
     const price = salePriceCents(record.salePrice);
     const sales = price ?? 0;
     const deal = price !== null;
-    if (!deal) {
+    // Tours without a purchase are normal. Only flag a non-blank amount that is not a positive sale.
+    if (!deal && record.salePrice.trim() !== '') {
       exceptions.push({
         sourceRow: record.sourceRow,
         bookingId: record.bookingId,
         sheetId: record.sheetId,
-        reason: 'The sale amount is missing or not a positive amount. This row stays out of written deals.',
+        reason: 'The sale amount is not a positive amount. This row stays out of written deals.',
         salesCents: 0,
       });
     }
-    const parsed = readSalesmanTokens(record.salesman);
+    const parsed = provisionalFairfaxPreview(record, readSalesmanTokens(record.salesman));
+    if (parsed.provisional) {
+      provisionalFairfaxRows += 1;
+    }
     for (const token of parsed.tokens) {
       if (isRepName(token)) {
         remember(token);
@@ -1053,11 +1264,15 @@ export function buildShowReport(input: {
       }
       if (excluded.length > 0) {
         const quoted = excluded.map((value) => `"${value}"`).join(', ');
+        const unresolvedLetters = excluded.every((value) => /^[\p{L}]$/u.test(value));
+        const reason = unresolvedLetters
+          ? `${quoted} ${excluded.length === 1 ? 'stays' : 'stay'} an unresolved split. No letter was assigned commission credit. The sale stays in the show total.`
+          : `${quoted} ${excluded.length === 1 ? 'is not a rep name' : 'are not rep names'}. ${excluded.length === 1 ? 'Its share stays' : 'Their shares stay'} in the show total and ${excluded.length === 1 ? 'is' : 'are'} not assigned to a rep.`;
         exceptions.push({
           sourceRow: record.sourceRow,
           bookingId: record.bookingId,
           sheetId: record.sheetId,
-          reason: `${quoted} ${excluded.length === 1 ? 'is not a rep name' : 'are not rep names'}. ${excluded.length === 1 ? 'Its share stays' : 'Their shares stay'} in the show total and ${excluded.length === 1 ? 'is' : 'are'} not assigned to a rep.`,
+          reason,
           salesCents: excludedCents,
         });
       }
@@ -1129,7 +1344,7 @@ export function buildShowReport(input: {
     exceptions.push({
       sourceRow,
       bookingId: '',
-      reason: 'A value outside columns A–R was read. Written sales stay in the show total.',
+      reason: 'A value outside the mapped booking columns was read. Written sales stay in the show total.',
       salesCents: 0,
     });
   }
@@ -1158,6 +1373,16 @@ export function buildShowReport(input: {
       sourceRow: 0,
       bookingId: '',
       reason: `The read is not confirmed to cover the whole tab.${size} Totals below use the rows that were returned.`,
+      salesCents: 0,
+    });
+  }
+
+  if (provisionalFairfaxRows > 0) {
+    exceptions.push({
+      sourceRow: 0,
+      bookingId: '',
+      reason:
+        'Fairfax, Virginia, November 11–12: C, W, and K preview as Collin, Will, and Kyle in a three-way equal split. The mapping is provisional until Will confirms it and is not a commission payment.',
       salesCents: 0,
     });
   }

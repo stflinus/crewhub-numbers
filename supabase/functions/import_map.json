@@ -1,0 +1,5 @@
+{
+  "imports": {
+    "@crewhub/lib/": "../../app/src/numbers/lib/"
+  }
+}

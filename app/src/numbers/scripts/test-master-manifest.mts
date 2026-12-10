@@ -7,6 +7,7 @@ import {
   mergeLockedManifestShows,
   runManifestReportSync,
 } from '../supabase/functions/_shared/manifest-preview-request.ts';
+import { DEVELOPMENT_MASTER_SPREADSHEET_ID } from '../supabase/functions/_shared/development-master-sheet.ts';
 import { MANIFEST_SPREADSHEET_ID } from '../supabase/functions/_shared/manifest-source.ts';
 import { canAccess, visibleNavigation } from '../lib/access.ts';
 import {
@@ -72,6 +73,8 @@ assert.equal(manifestSourceFromEnv('google'), 'google');
 assert.equal(manifestSourceFromEnv(' Google '), 'google');
 assert.equal(manifestSourceFromEnv('master'), 'master');
 assert.equal(manifestSourceFromEnv(' Master '), 'master');
+assert.equal(manifestSourceFromEnv('development-master'), 'development-master');
+assert.equal(manifestSourceFromEnv(' development_master '), 'development-master');
 
 // --- Row validation ---------------------------------------------------------
 assert.equal(parseMasterRow(null), null);
@@ -99,20 +102,39 @@ const grouped = showsFromMasterRows([
   masterRow({ row_id: 'g', sheet_id: 555, event_name: 'SC', event_start: null, event_end: null, booking_id: 'X1' }),
   // A tab with sheet id 0 cannot be published and is skipped.
   masterRow({ row_id: 'h', sheet_id: 0, event_name: 'GA 1/2-1/3', booking_id: 'X2' }),
-  // A tab whose rows have no booking ids is not a show.
-  masterRow({ row_id: 'i', sheet_id: 777, event_name: 'MO 12/9-12/10', booking_id: '' }),
+  // Blank booking IDs still form a show (Master written deals may omit Booking ID).
+  masterRow({ row_id: 'i', sheet_id: 777, event_name: 'MO 12/9-12/10', event_start: '2026-12-09', event_end: '2026-12-10', booking_id: '' }),
 ]);
-assert.equal(grouped.shows.length, 2);
-const tabatha = grouped.shows.find((show) => show.spreadsheetId === OTHER_SPREADSHEET);
+assert.equal(grouped.shows.length, 3);
+const tabatha = grouped.shows.find((show) => show.spreadsheetId === OTHER_SPREADSHEET && show.sheetId === 1234);
 assert.ok(tabatha);
 assert.equal(tabatha.tab, 'IN 11/20-11/21');
 assert.equal(tabatha.showStart, '2026-11-20');
 assert.deepEqual(
   tabatha.entries.map((entry) => (entry.kind === 'record' ? entry.bookingId : entry.kind)),
-  ['C61120TW2', 'C61120TW1', 'C2', 'C3'],
+  ['C61120TW2', 'C61120TW1', '', 'C2', 'C3'],
 );
+const missouri = grouped.shows.find((show) => show.sheetId === 777);
+assert.ok(missouri);
+assert.equal(missouri.tab, 'MO 12/9-12/10');
+assert.equal(missouri.entries.some((entry) => entry.kind === 'record' && entry.bookingId === ''), true);
 assert.equal(tabatha.sessions, 2);
 assert.equal(tabatha.maxRow, 31);
+assert.equal(tabatha.directorName, 'Tabatha');
+assert.equal(tabatha.headerNote, null);
+const directed = showsFromMasterRows([
+  masterRow({ row_id: 'd1', booking_id: 'D1', sheet_id: 888, event_name: 'TX 12/1-12/2', event_start: '2026-12-01', event_end: '2026-12-02', rep: 'Dana' }),
+  masterRow({ row_id: 'd2', booking_id: 'D2', sheet_id: 888, event_name: 'TX 12/1-12/2', event_start: '2026-12-01', event_end: '2026-12-02', rep: 'Dana' }),
+  masterRow({ row_id: 'm1', booking_id: 'M1', sheet_id: 889, event_name: 'TX 12/3-12/4', event_start: '2026-12-03', event_end: '2026-12-04', rep: 'Dana' }),
+  masterRow({ row_id: 'm2', booking_id: 'M2', sheet_id: 889, event_name: 'TX 12/3-12/4', event_start: '2026-12-03', event_end: '2026-12-04', rep: 'Bo' }),
+]);
+assert.equal(directed.shows.find((show) => show.sheetId === 888)?.directorName, 'Dana');
+assert.equal(directed.shows.find((show) => show.sheetId === 889)?.directorName, null);
+assert.equal(directed.shows.find((show) => show.sheetId === 889)?.headerNote, null);
+assert.deepEqual(
+  directed.shows.find((show) => show.sheetId === 889)?.entries.map((entry) => (entry.kind === 'record' ? entry.director : null)),
+  ['Dana', 'Bo'],
+);
 const robert = tabatha.entries.find((entry) => entry.kind === 'record' && entry.bookingId === 'C61120TW1');
 assert.equal(robert?.kind === 'record' && robert.salePrice, '$6,400.00');
 assert.equal(robert?.kind === 'record' && robert.sectionLabel, 'Friday 3PM');
@@ -190,6 +212,9 @@ function masterHarness(
         rowCount: shows.reduce((sum, show) => sum + (show.records?.length ?? 0), 0),
         incomplete: false,
       });
+    }
+    if (url.endsWith('/rest/v1/rpc/set_manifest_pay_inputs')) {
+      return Response.json([{ manifest_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }]);
     }
     return new Response('unexpected', { status: 500 });
   };
@@ -341,6 +366,94 @@ for (const name of ['manifest-sync', 'manifest-preview']) {
   assert.equal(source.includes("manifestSource: manifestSourceFromEnv(Deno.env.get('MANIFEST_SOURCE'))"), true);
 }
 
+// Pay preview and pay-input saves resolve bookings from master_manifest, not Google.
+const payRows = [
+  masterRow({
+    row_id: 'pay-1',
+    spreadsheet_id: MANIFEST_SPREADSHEET_ID,
+    sheet_id: 388144267,
+    event_name: 'FL 11/18-11/19',
+    event_start: '2026-11-18',
+    event_end: '2026-11-19',
+    booking_id: 'FL-100',
+    show_code: 'YES',
+    salesman: 'Shane / Roger',
+    amount: '$6,400.00',
+    source_row: 3,
+  }),
+];
+const payPreview = masterHarness(payRows);
+const payPreviewResult = await payPreview.run({});
+assert.equal(payPreviewResult.status, 200);
+assert.equal(payPreview.calls.some((call) => call.url.includes('/rest/v1/master_manifest?')), true);
+assert.equal(payPreview.calls.some((call) => call.url.includes('googleapis.com')), false);
+assert.equal(
+  payPreviewResult.body && 'spreadsheetId' in payPreviewResult.body && payPreviewResult.body.spreadsheetId,
+  MANIFEST_SPREADSHEET_ID,
+);
+
+const paySave = masterHarness(payRows);
+const paySaveResult = await paySave.run({
+  spreadsheetId: MANIFEST_SPREADSHEET_ID,
+  sheetId: 388144267,
+  showName: 'FL 11/18-11/19',
+  bookingId: 'FL-100',
+  paidOffCount: 0,
+  mortgagedCount: 1,
+  creditCardPreauthorization: false,
+  checkOvernightedBeforeFriday: false,
+  rescissionCleared: false,
+});
+assert.equal(paySaveResult.status, 200);
+assert.deepEqual(paySaveResult.body, { manifestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+assert.equal(paySave.calls.some((call) => call.url.includes('googleapis.com')), false);
+const payStored = paySave.calls.find((call) => call.url.endsWith('/rest/v1/rpc/set_manifest_pay_inputs'));
+assert.equal(payStored?.authorization, 'Bearer service-role-key');
+const payStoredBody = JSON.parse(payStored?.body ?? '{}') as Record<string, unknown>;
+assert.equal(payStoredBody.sale_price, '6400.00');
+assert.equal(payStoredBody.show_code, 'YES');
+assert.equal(payStoredBody.salesman_text, 'Shane / Roger');
+assert.equal(payStoredBody.booking_id, 'FL-100');
+
+const blankPayRows = [
+  masterRow({
+    row_id: 'blank-pay',
+    spreadsheet_id: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+    sheet_id: 424242,
+    event_name: 'Dallas, Texas — December 2026',
+    event_start: '2026-12-04',
+    event_end: '2026-12-04',
+    booking_id: '',
+    show_code: 'YES',
+    salesman: 'Shane',
+    amount: '2200.00',
+    source_row: 4,
+  }),
+];
+const blankPay = masterHarness(blankPayRows);
+const blankPayResult = await blankPay.run({
+  spreadsheetId: DEVELOPMENT_MASTER_SPREADSHEET_ID,
+  sheetId: 424242,
+  showName: 'Dallas, Texas — December 2026',
+  bookingId: '',
+  paidOffCount: 1,
+  mortgagedCount: 0,
+  creditCardPreauthorization: true,
+  checkOvernightedBeforeFriday: false,
+  rescissionCleared: true,
+});
+assert.equal(blankPayResult.status, 200);
+assert.equal(
+  JSON.parse(blankPay.calls.find((call) => call.url.endsWith('/rest/v1/rpc/set_manifest_pay_inputs'))?.body ?? '{}').booking_id,
+  '',
+);
+
+const importMap = JSON.parse(
+  fs.readFileSync(new URL('../../../../supabase/functions/import_map.json', import.meta.url), 'utf8'),
+) as { imports?: Record<string, string> };
+assert.equal(importMap.imports?.['@crewhub/lib/'], '../../app/src/numbers/lib/');
+assert.equal(fs.existsSync(new URL('../../../../supabase/functions/import_map.json', import.meta.url)), true);
+assert.equal(fs.existsSync(new URL('../../../../lib', import.meta.url)), false);
 
 // --- Bookings screen ----------------------------------------------------------
 assert.equal(canAccess(['admin'], 'bookings'), true);

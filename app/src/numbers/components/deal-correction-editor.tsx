@@ -5,6 +5,8 @@ import {
   correctionApprovalLabel,
   equalSaleShares,
   formatUsdCents,
+  MAX_BOOKING_ID_LENGTH,
+  normalizeBookingIdInput,
   salePriceInputCents,
   splitPercentLabel,
   TOUR_SHOW_CODES,
@@ -62,6 +64,7 @@ export function DealCorrectionEditor({
   const [errorText, setErrorText] = useState('');
   const dealKey = [
     deal.dealId,
+    deal.bookingId,
     deal.showCode,
     deal.popNqReason ?? '',
     deal.salePrice,
@@ -162,7 +165,11 @@ export function DealCorrectionEditor({
       setErrorText(failureText(result.kind, result.message));
       return;
     }
-    setMessage(kind === 'first' ? 'First approval saved.' : 'Final approval saved.');
+    setMessage(
+      kind === 'first'
+        ? 'First approval saved. The assigned team lead has been notified.'
+        : 'Final approval saved.',
+    );
     onChanged();
   }
 
@@ -184,7 +191,10 @@ export function DealCorrectionEditor({
           <Text>First approve</Text>
         </Pressable>
       ) : null}
-      {deal.correctionStatus === 'first_approved' && isFinalApprover ? (
+      {deal.correctionStatus === 'first_approved' ? (
+        <Text style={styles.detail}>Waiting for team lead review. Auto-approves after 24 hours if there is no response.</Text>
+      ) : null}
+      {deal.correctionStatus === 'team_lead_approved' && isFinalApprover ? (
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => void approve('final')} style={styles.button}>
           <Text>Final approve</Text>
         </Pressable>
@@ -193,6 +203,19 @@ export function DealCorrectionEditor({
         <View>
           {!choicesLoaded ? <ActivityIndicator /> : null}
           {loadError !== '' ? <Text accessibilityRole="alert" style={styles.detail}>{loadError}</Text> : null}
+
+          <Text style={styles.label}>Booking / client ID</Text>
+          <TextInput
+            accessibilityLabel="Booking ID"
+            autoCapitalize="none"
+            maxLength={MAX_BOOKING_ID_LENGTH}
+            onBlur={() => update({ bookingId: normalizeBookingIdInput(draft.bookingId) })}
+            onChangeText={(bookingId) => update({ bookingId })}
+            placeholder="Blank until corrected"
+            style={styles.input}
+            value={draft.bookingId}
+          />
+          <Text style={styles.detail}>Blank is allowed until corrected. Non-blank IDs must be unique.</Text>
 
           <Text style={styles.label}>Tour classification</Text>
           <View style={styles.row}>

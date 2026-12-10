@@ -208,6 +208,13 @@ function record(value: unknown): ManifestRecord | null {
   if (!tourReason) {
     return null;
   }
+  const director =
+    Object.prototype.hasOwnProperty.call(value, 'director')
+      ? text(value.director)
+      : undefined;
+  if (director === null) {
+    return null;
+  }
   return {
     kind: 'record',
     sourceRow: value.sourceRow as number,
@@ -230,6 +237,7 @@ function record(value: unknown): ManifestRecord | null {
     salePrice,
     popNqReason: tourReason.reason,
     tourReasonCaptured: tourReason.captured,
+    ...(director !== undefined ? { director } : {}),
     notes: '',
   };
 }

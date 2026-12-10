@@ -16,7 +16,6 @@ import {
 } from '../lib/pay-record-preview';
 import { formatPotentialWeek } from '../lib/potential-weeks';
 import { setManifestPayInputs } from '../lib/set-manifest-pay-inputs';
-import { MANIFEST_SPREADSHEET_ID } from '../supabase/functions/_shared/manifest-source';
 
 type LoadState =
   | { status: 'loading' }
@@ -214,7 +213,7 @@ export function CommissionReviewList() {
       return;
     }
     const result = await setManifestPayInputs({
-      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      spreadsheetId: record.deal.spreadsheetId,
       sheetId: record.deal.sheetId,
       showName: record.deal.showName,
       bookingId: record.deal.bookingId,

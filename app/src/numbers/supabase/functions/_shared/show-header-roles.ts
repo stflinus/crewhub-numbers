@@ -1,4 +1,4 @@
-/** Row 12 is the blue header line. Column E is the presenter cell. */
+/** Row 12 is the blue header line on the cloned per-rep layout. Column E is the presenter cell. */
 export const MANIFEST_BLUE_LINE_ROW = 12;
 const PRESENTER_COLUMN = 4;
 
@@ -16,7 +16,7 @@ function onePresenterName(cell: string): { name: string | null; problem: 'missin
   if (cell.trim() === '') {
     return { name: null, problem: 'missing' };
   }
-  const tokens = cell.split(/[/\\&]/).map((part) => part.trim());
+  const tokens = cell.split(/[/\\&,]|\s+and\s+/i).map((part) => part.trim());
   if (tokens.length !== 1 || tokens[0] === '' || new Set(tokens).size !== tokens.length) {
     return { name: null, problem: 'ambiguous' };
   }
@@ -56,19 +56,20 @@ function cellAddress(rowNumber: number, column: number): string {
 }
 
 /**
- * Presenter is the single name in E12. A blank or multi-name cell is flagged and not guessed.
- * TODO: CONFIRM WITH MIKE — The director is provisionally the same person as the presenter in E12. Change this assignment when the director source is confirmed.
+ * Presenter is the single name in the cloned-layout presenter cell when that layout is read.
+ * Director is not invented from presenter on cloned layouts. On the Master tab, director and
+ * podium presenter come from column C on each tour; for now they are the same person.
  */
 export function readShowHeaderRoles(rows: readonly (readonly unknown[])[]): ShowHeaderRead {
   const leadCell = cellText(rows[MANIFEST_BLUE_LINE_ROW - 1], PRESENTER_COLUMN);
   const lead = onePresenterName(leadCell);
   const presenterName = lead.name;
-  const directorName = lead.name;
+  const directorName = null;
   const sentences: string[] = [];
   if (lead.problem === 'missing') {
-    sentences.push('E12 does not name a presenter. The director uses that same cell and was not assigned.');
+    sentences.push('The presenter cell does not name a presenter.');
   } else if (lead.problem === 'ambiguous') {
-    sentences.push(`E12 contains "${leadCell}", which is not one presenter. The director uses that same cell and was not assigned.`);
+    sentences.push(`The presenter cell contains "${leadCell}", which is not one presenter.`);
   }
 
   let summaryName = '';
@@ -81,7 +82,7 @@ export function readShowHeaderRoles(rows: readonly (readonly unknown[])[]): Show
       if (text.toLocaleLowerCase('en-US') === 'podium speaker') {
         const speaker = cellText(row, column + 1);
         sentences.push(
-          `A cell labeled Podium speaker at ${cellAddress(index + 1, column + 1)} contains ${speaker === '' ? 'no name' : `"${speaker}"`}. Presenter and director stay the E12 name.`,
+          `A cell labeled Podium speaker at ${cellAddress(index + 1, column + 1)} contains ${speaker === '' ? 'no name' : `"${speaker}"`}. Presenter stays the presenter-cell name.`,
         );
       }
       if (text.toLocaleLowerCase('en-US') === 'location') {
@@ -93,7 +94,7 @@ export function readShowHeaderRoles(rows: readonly (readonly unknown[])[]): Show
   }
   if (locationHits === 1 && summaryName !== '' && presenterName !== null && summaryName !== presenterName) {
     sentences.push(
-      `The summary name left of Location is ${summaryName} (${summaryAddress}). E12 is ${presenterName}. Presenter and director use E12.`,
+      `The summary name left of Location is ${summaryName} (${summaryAddress}). The presenter cell is ${presenterName}. Presenter uses the presenter cell.`,
     );
   }
   return {

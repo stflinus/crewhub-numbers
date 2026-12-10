@@ -128,7 +128,7 @@ export function interpretNoteDeals(data: unknown): NoteDealPayload {
     const bookingId = textValue(row.booking_id)?.trim();
     const showName = textValue(row.show_name)?.trim();
     const confirmedStatus = textValue(row.confirmed_status);
-    if (!dealId || !bookingId || !showName || confirmedStatus === undefined || !isStatus(confirmedStatus)) {
+    if (!dealId || bookingId === undefined || !showName || confirmedStatus === undefined || !isStatus(confirmedStatus)) {
       return { status: 'invalid' };
     }
     if (seen.has(dealId)) {

@@ -3,6 +3,8 @@
 // CRON_SECRET is required. A missing or wrong x-cron-secret is refused.
 // The admin manual sync stays on manifest-preview and is not accepted here.
 // Bookings come from the master_manifest table unless MANIFEST_SOURCE=google.
+// MANIFEST_SOURCE=development-master reads the Google Master tab, replaces
+// master_manifest, then imports deals and publishes the report snapshot.
 import {
   cronSecretMatches,
   manifestPreviewResultResponse,

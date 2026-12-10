@@ -4,10 +4,11 @@ import {
   type TabCoverage,
   type VerifiedManifestShow,
 } from './manifest-source';
+import { DEVELOPMENT_MASTER_SPREADSHEET_ID } from './development-master-sheet';
 import type { ManifestCounts, ManifestEntry, ManifestRecord } from './parse-manifest-sheet';
 
 export type ManifestShowPreview = {
-  spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
+  spreadsheetId: string;
   tab: string;
   sheetId: number;
   range: string;
@@ -27,7 +28,7 @@ export type MissingShowPreview = {
 };
 
 export type ManifestPreviewPayload = {
-  spreadsheetId: typeof MANIFEST_SPREADSHEET_ID;
+  spreadsheetId: string;
   tab: string;
   sheetId: number;
   range: string;
@@ -92,7 +93,7 @@ function parseRecord(value: Record<string, unknown>): ManifestRecord | null {
   if (!(value.sectionLabel === null || isText(value.sectionLabel))) {
     return null;
   }
-  if (!isText(value.bookingId) || value.bookingId.trim() === '') {
+  if (!isText(value.bookingId)) {
     return null;
   }
   for (const key of recordKeys) {
@@ -237,12 +238,20 @@ function parseCounts(value: unknown): ManifestCounts | null {
   return parsed;
 }
 
+function isKnownSpreadsheetId(value: unknown): value is string {
+  return value === MANIFEST_SPREADSHEET_ID || value === DEVELOPMENT_MASTER_SPREADSHEET_ID;
+}
+
 export function interpretManifestPreview(data: unknown): { status: 'ready'; preview: ManifestPreviewPayload } | { status: 'invalid' } {
   if (!data || typeof data !== 'object' || hasForbiddenKey(data)) {
     return { status: 'invalid' };
   }
   const body = data as Record<string, unknown>;
-  if (body.spreadsheetId !== MANIFEST_SPREADSHEET_ID) {
+  // Diagnostic Google Master preview is not a pay/admin booking list.
+  if (body.readOnly === true) {
+    return { status: 'invalid' };
+  }
+  if (!isKnownSpreadsheetId(body.spreadsheetId)) {
     return { status: 'invalid' };
   }
   if (Array.isArray(body.entries)) {
@@ -252,7 +261,7 @@ export function interpretManifestPreview(data: unknown): { status: 'ready'; prev
       }
     }
   }
-  const shows = Array.isArray(body.shows) ? parseShows(body.shows) : [];
+  const shows = Array.isArray(body.shows) ? parseShows(body.shows, body.spreadsheetId) : [];
   const legacy = shows.length === 0 ? parseLegacyShow(body) : null;
   const loaded = shows.length > 0 ? shows : legacy ? [legacy] : [];
   if (loaded.length === 0) {
@@ -265,7 +274,7 @@ export function interpretManifestPreview(data: unknown): { status: 'ready'; prev
   return {
     status: 'ready',
     preview: {
-      spreadsheetId: MANIFEST_SPREADSHEET_ID,
+      spreadsheetId: body.spreadsheetId,
       tab: first.tab,
       sheetId: first.sheetId,
       range: first.range,
@@ -292,22 +301,23 @@ function parseLegacyShow(body: Record<string, unknown>): ManifestShowPreview | n
   if (!verified || !isReadRange(body.range) || !Array.isArray(body.entries)) {
     return null;
   }
-  const parsed = parseShowBody(body, verified);
-  return parsed;
+  return parseShowBody(body, MANIFEST_SPREADSHEET_ID, verified.title, verified.sheetId, verified.showStart, verified.showEnd);
 }
 
-function parseShows(value: unknown[]): ManifestShowPreview[] {
+function parseShows(value: unknown[], spreadsheetId: string): ManifestShowPreview[] {
   const shows: ManifestShowPreview[] = [];
   for (const item of value) {
     if (!item || typeof item !== 'object') {
       continue;
     }
     const body = item as Record<string, unknown>;
-    const verified = verifiedShow(body.tab, body.sheetId);
-    if (!verified) {
-      continue;
-    }
-    const parsed = parseShowBody(body, verified);
+    const parsed =
+      spreadsheetId === MANIFEST_SPREADSHEET_ID
+        ? (() => {
+            const verified = verifiedShow(body.tab, body.sheetId);
+            return verified ? parseShowBody(body, spreadsheetId, verified.title, verified.sheetId, verified.showStart, verified.showEnd) : null;
+          })()
+        : parseMasterShowBody(body, spreadsheetId);
     if (parsed && !shows.some((show) => show.sheetId === parsed.sheetId)) {
       shows.push(parsed);
     }
@@ -315,7 +325,34 @@ function parseShows(value: unknown[]): ManifestShowPreview[] {
   return shows;
 }
 
-function parseShowBody(body: Record<string, unknown>, verified: VerifiedManifestShow): ManifestShowPreview | null {
+function isIsoDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function parseMasterShowBody(body: Record<string, unknown>, spreadsheetId: string): ManifestShowPreview | null {
+  const tab = typeof body.tab === 'string' ? body.tab.trim() : '';
+  const sheetId = body.sheetId;
+  if (
+    tab === '' ||
+    typeof sheetId !== 'number' ||
+    !Number.isInteger(sheetId) ||
+    sheetId <= 0 ||
+    !isIsoDate(body.showStart) ||
+    !isIsoDate(body.showEnd)
+  ) {
+    return null;
+  }
+  return parseShowBody(body, spreadsheetId, tab, sheetId, body.showStart, body.showEnd);
+}
+
+function parseShowBody(
+  body: Record<string, unknown>,
+  spreadsheetId: string,
+  tab: string,
+  sheetId: number,
+  showStart: string,
+  showEnd: string,
+): ManifestShowPreview | null {
   if (!isReadRange(body.range) || !Array.isArray(body.entries)) {
     return null;
   }
@@ -334,17 +371,17 @@ function parseShowBody(body: Record<string, unknown>, verified: VerifiedManifest
     entries.push(parsed);
   }
   return {
-    spreadsheetId: MANIFEST_SPREADSHEET_ID,
-    tab: verified.title,
-    sheetId: verified.sheetId,
+    spreadsheetId,
+    tab,
+    sheetId,
     range: body.range,
     coverage,
     outsideColumnRows,
     teamLeadCell: parseTeamLeadCell(body.teamLeadCell),
     counts,
     entries,
-    showStart: verified.showStart,
-    showEnd: verified.showEnd,
+    showStart,
+    showEnd,
   };
 }
 

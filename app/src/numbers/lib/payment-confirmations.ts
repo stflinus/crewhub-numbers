@@ -36,6 +36,20 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SPREADSHEET = /^[A-Za-z0-9_-]{8,200}$/;
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
+function sheetIdValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return value;
+  }
+  // PostgREST may return bigint sheet ids as strings.
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 function row(value: unknown): PaymentConfirmation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -47,22 +61,20 @@ function row(value: unknown): PaymentConfirmation | null {
   }
   const dealId = record.deal_id;
   const spreadsheetId = record.spreadsheet_id;
-  const sheetId = record.sheet_id;
+  const sheetId = sheetIdValue(record.sheet_id);
   const bookingId = record.booking_id;
   const status = record.confirmed_status;
   const paidAt = record.paid_in_full_at;
   const confirmedByCode = record.confirmed_by_code;
   const saleCents = moneyCents(record.sale_price);
+  // Blank booking IDs are allowed on Master written deals until office corrects them.
   if (
     typeof dealId !== 'string' ||
     !UUID.test(dealId) ||
     typeof spreadsheetId !== 'string' ||
     !SPREADSHEET.test(spreadsheetId) ||
-    typeof sheetId !== 'number' ||
-    !Number.isSafeInteger(sheetId) ||
-    sheetId <= 0 ||
+    sheetId === null ||
     typeof bookingId !== 'string' ||
-    bookingId.trim() === '' ||
     bookingId.length > 200 ||
     typeof status !== 'string' ||
     !STATUSES.has(status as DealStatus) ||
