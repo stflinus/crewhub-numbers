@@ -8,7 +8,7 @@ alter table public.tours
   add column if not exists manual_record boolean not null default false;
 
 alter table public.tours
-  add column if not exists manual_created_by uuid references public.employees (id);
+  add column if not exists manual_created_by uuid references public.people (id);
 
 comment on column public.tours.manual_record is
   'True when support/admin created or claimed this tour in-app. Manifest sync must not overwrite its stored fields.';
@@ -280,6 +280,33 @@ begin
           nullif(btrim(coalesce(item ->> 'sourceRow', '')), '')::integer
         ) = tour.id
       );
+
+    -- Unlocked weeks still preserve manual_record sale prices, so expected cents
+    -- must use stored deal amounts for those tours instead of the manifest payload.
+    if not v_week_locked then
+      select coalesce(sum(
+        case
+          when tour.manual_record then (deal.sale_price * 100)::bigint
+          else (
+            public.sale_price_amount(btrim(coalesce(item ->> 'salePrice', ''))) * 100
+          )::bigint
+        end
+      ), 0)
+      into v_expected_cents
+      from jsonb_array_elements(sheet_item -> 'records') as item
+      left join lateral (
+        select matched.id, matched.manual_record
+        from public.tours as matched
+        where matched.id = public.find_tour_for_manifest_booking(
+          v_spreadsheet,
+          v_sheet,
+          btrim(coalesce(item ->> 'bookingId', '')),
+          nullif(btrim(coalesce(item ->> 'sourceRow', '')), '')::integer
+        )
+      ) as tour on true
+      left join public.deals as deal on deal.tour_id = tour.id;
+    end if;
+
     if v_week_locked then
       if v_stored_count is distinct from v_expected_count then
         raise exception 'Manifest deal totals did not reconcile'
