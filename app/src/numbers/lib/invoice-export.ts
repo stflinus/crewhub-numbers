@@ -127,10 +127,11 @@ export function invoicePrintHtml(invoice: CommissionInvoice): string {
       ? '<p>Eligible for approval is not approved pay. Payable invoice claims stay off until first/final approval integration is verified; existing CrewHub admin first-approval then final-approver workflow still records pay. This printout does not claim earnings or record a payment.</p>'
       : '<p>Not eligible for approved payment from this invoice. Preview archive does not claim payable earnings.</p>';
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${escapeHtml(invoice.title)} – ${escapeHtml(invoice.payee)}</title>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${escapeHtml(invoice.title)} – ${escapeHtml(invoice.payee)} – PREVIEW ONLY</title>
   <style>
     body{font-family:Georgia,serif;font-size:13px;color:#111;padding:28px;max-width:960px;margin:0 auto}
     h1{font-size:22px;margin:0 0 4px}
+    .preview{display:inline-block;background:#fef3c7;color:#92400e;font-weight:700;letter-spacing:.04em;padding:4px 10px;margin:0 0 12px;border:1px solid #f59e0b}
     .meta{color:#444;margin-bottom:16px}
     table{width:100%;border-collapse:collapse;margin-top:12px}
     th,td{border:1px solid #ccc;padding:8px;text-align:left;vertical-align:top}
@@ -139,6 +140,7 @@ export function invoicePrintHtml(invoice: CommissionInvoice): string {
     @media print{button{display:none}}
   </style></head><body>
   <button onclick="window.print()">Print / Save PDF</button>
+  <div class="preview">PREVIEW ONLY — no payable claims</div>
   <h1>${escapeHtml(invoice.title)}</h1>
   <div class="meta">
     <div><strong>Payee:</strong> ${escapeHtml(invoice.payee)}</div>

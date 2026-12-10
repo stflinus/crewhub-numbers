@@ -45,9 +45,14 @@ export type ManualBookingDraft = {
   team: string;
   bookingDate: string;
   confCxl: string;
+  /** Blank = appointment only. YES/POP/NQ = attended without requiring a written deal. */
+  showCode: TourShowCode | '';
   salesman: string;
   amount: string;
   notes: string;
+  popNqReason: string;
+  /** Required when showCode is YES/POP/NQ (attended without contract). */
+  representativeIds: string[];
 };
 
 export type ConvertToDealDraft = {
@@ -75,9 +80,12 @@ export const emptyManualBookingDraft = (): ManualBookingDraft => ({
   team: '',
   bookingDate: '',
   confCxl: 'CONF',
+  showCode: '',
   salesman: '',
   amount: '',
   notes: '',
+  popNqReason: '',
+  representativeIds: [],
 });
 
 export const emptyConvertDraft = (): ConvertToDealDraft => ({
@@ -88,6 +96,9 @@ export const emptyConvertDraft = (): ConvertToDealDraft => ({
 });
 
 export function draftFromManagedBooking(row: ManagedBookingRow): ManualBookingDraft {
+  const showCode = isTourShowCode(row.showCode.toUpperCase())
+    ? (row.showCode.toUpperCase() as TourShowCode)
+    : '';
   return {
     tourId: row.tourId,
     showId: row.showId,
@@ -106,9 +117,12 @@ export function draftFromManagedBooking(row: ManagedBookingRow): ManualBookingDr
     team: row.team,
     bookingDate: row.bookingDate,
     confCxl: row.confCxl || 'CONF',
+    showCode,
     salesman: row.salesman,
     amount: row.amount,
     notes: row.notes,
+    popNqReason: row.popNqReason,
+    representativeIds: [],
   };
 }
 
@@ -120,6 +134,16 @@ export function validateManualBookingDraft(draft: ManualBookingDraft): string | 
   if (bookingId.length > 200) return 'Booking ID is too long.';
   if (draft.firstName.trim() === '' && draft.lastName.trim() === '') {
     return 'Enter a client name.';
+  }
+  if (draft.showCode !== '' && !isTourShowCode(draft.showCode)) {
+    return 'Tour classification must be blank, YES, POP, or NQ.';
+  }
+  if (isTourShowCode(draft.showCode)) {
+    const reps = draft.representativeIds.map((id) => id.trim()).filter((id) => id !== '');
+    if (reps.length < 1 || reps.length > 4) {
+      return 'Attended tours without a contract still need one to four sales representatives.';
+    }
+    if (new Set(reps).size !== reps.length) return 'A representative cannot be assigned twice.';
   }
   return null;
 }

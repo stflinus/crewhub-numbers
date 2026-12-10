@@ -70,9 +70,12 @@ export async function saveManualBooking(draft: ManualBookingDraft): Promise<Book
         team: draft.team.trim(),
         bookingDate: draft.bookingDate.trim(),
         confCxl: draft.confCxl.trim(),
+        showCode: draft.showCode,
         salesman: draft.salesman.trim(),
         amount: draft.amount.trim(),
         notes: draft.notes.trim(),
+        popNqReason: draft.popNqReason.trim(),
+        representativeIds: draft.representativeIds.map((id) => id.trim()).filter((id) => id !== ''),
       },
     });
     if (error) return writeError(error);

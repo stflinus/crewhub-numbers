@@ -178,8 +178,8 @@ export default function Invoices() {
   if (!admin) {
     return (
       <div className="stack">
-        <PageHeader title="Invoices" sub="Admin commission and deed invoice previews" />
-        <Empty>Invoices are admin-only. Commission preparation and approvals stay on their existing workflows.</Empty>
+        <PageHeader title="Invoices" sub="Preview only — admin commission and deed invoice archives" />
+        <Empty>Invoices are admin-only and preview-only. Commission preparation and approvals stay on their existing workflows.</Empty>
       </div>
     );
   }
@@ -196,12 +196,12 @@ export default function Invoices() {
       return;
     }
     await refreshHistory();
-    // Preview archival only until payable claims are verified against first/final approval.
+    // Always preview-only until payable claims are verified against first/final approval.
     if (!payment.ok) {
-      setMessage(`Archived preview to persistent history without payable claims. ${payment.reason}`);
+      setMessage(`Saved as PREVIEW ONLY (no payable claims). ${payment.reason}`);
       return;
     }
-    setMessage('Archived eligible preview without payable claims. Claims stay off until first/final approval integration is verified; existing commission approval still records pay.');
+    setMessage('Saved as PREVIEW ONLY. Payable claims stay off until first/final approval integration is verified; existing commission approval still records pay.');
   }
 
   function onApprovePayment(invoice: CommissionInvoice) {
@@ -227,7 +227,7 @@ export default function Invoices() {
     <div className="stack">
       <PageHeader
         title="Invoices"
-        sub="Sales commissions reuse CrewHub Potential. Issuance archives previews only until payable claims are verified against first/final approval. Director and deed fees stay provisional."
+        sub="PREVIEW ONLY. Sales commissions reuse CrewHub Potential. Archives never claim payable earnings until first/final approval integration is verified. Director and deed fees stay provisional."
         actions={(
           <div className="actions print-hide">
             <Link className="btn btn-ghost btn-sm" to="/pay">Pay documents</Link>
@@ -328,7 +328,7 @@ export default function Invoices() {
         )}
       >
         <p className="muted small">
-          Persistent Supabase history. Payable earnings use atomic unique claims; provisional/ineligible previews archive without claiming them.
+          Persistent Supabase history is preview-only: every archived invoice has claimsPayable=false and zero claim rows until approval integration is verified.
           Already-paid reimbursements stay out of payable totals.
         </p>
         {filteredHistory.length === 0 ? <Empty>No issued invoices yet.</Empty> : (
@@ -354,7 +354,7 @@ export default function Invoices() {
                     <td>{row.invoice.payee}</td>
                     <td>{row.invoice.scopeLabel}</td>
                     <td>{row.invoice.rateStatus} · {row.invoice.paymentGate}</td>
-                    <td>{row.claimsPayable ? `${row.claimedKeys.length} payable` : 'preview only'}</td>
+                    <td>{row.claimsPayable ? `${row.claimedKeys.length} payable` : 'PREVIEW ONLY'}</td>
                     <td className="num">{formatMoneyCents(row.invoice.payableSubtotalCents)}</td>
                     <td className="print-hide">
                       <button className="btn btn-ghost btn-sm" type="button" onClick={() => onPrint(row.invoice)}>Print</button>
@@ -387,13 +387,13 @@ function InvoiceCard({
   const canPay = canGenerateApprovedPayment(invoice);
   return (
     <Card
-      title={`${invoice.title} · ${invoice.payee}`}
+      title={`${invoice.title} · ${invoice.payee} · PREVIEW ONLY`}
       actions={(
         <div className="actions print-hide">
           <button className="btn btn-ghost btn-sm" type="button" onClick={onPrint}>Print / PDF</button>
           <button className="btn btn-ghost btn-sm" type="button" onClick={onCsv}>CSV</button>
           <button className="btn btn-ghost btn-sm" type="button" onClick={onIssue}>
-            {canPay ? 'Issue + claim payables' : 'Archive preview'}
+            Archive preview only
           </button>
           <button className="btn btn-primary btn-sm" type="button" disabled={!canPay} onClick={onApprovePayment}>
             Approved payment
@@ -401,6 +401,9 @@ function InvoiceCard({
         </div>
       )}
     >
+      <p className="notice small">
+        PREVIEW ONLY — archival never claims payable earnings while payable claims stay disabled.
+      </p>
       <p className="muted small">
         {invoice.scopeLabel} · {invoice.rateStatus} · {invoice.paymentGate}
         {invoice.weekStart ? ` · week ${invoice.weekStart}` : ''}
@@ -411,7 +414,11 @@ function InvoiceCard({
             ? 'Provisional rates cannot generate approved payments and will not claim payable earnings when archived.'
             : 'Not eligible for approved payment from this invoice. Preview archive does not claim payable earnings.'}
         </p>
-      ) : null}
+      ) : (
+        <p className="notice small">
+          Eligible for the existing CrewHub approval path, but this archive remains preview-only until payable claims are enabled.
+        </p>
+      )}
       <div className="table-wrap">
         <table>
           <thead>

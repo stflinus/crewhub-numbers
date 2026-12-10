@@ -300,6 +300,7 @@ assert.equal(invoicePrintHtml(directors[0]!).includes('do not claim payable earn
 assert.equal(invoicePrintHtml(ada!).includes('Payable subtotal'), true);
 assert.equal(invoicePrintHtml(ada!).includes('existing CrewHub admin first-approval then final-approver'), true);
 assert.equal(invoicePrintHtml(ada!).includes('Payable invoice claims stay off'), true);
+assert.equal(invoicePrintHtml(ada!).includes('PREVIEW ONLY'), true);
 
 const webApp = fs.readFileSync(new URL('../../../../web/src/App.tsx', import.meta.url), 'utf8');
 assert.equal(webApp.includes('path="invoices"'), true);
@@ -314,6 +315,9 @@ assert.equal(webInvoices.includes('assertApprovedPaymentAllowed'), true);
 assert.equal(webInvoices.includes('first/final approval'), true);
 assert.equal(webInvoices.includes('byShow'), false);
 assert.equal(webInvoices.includes("row.bookingId === ''"), true);
+assert.equal(webInvoices.includes('Archive preview only'), true);
+assert.equal(webInvoices.includes('PREVIEW ONLY'), true);
+assert.equal(webInvoices.includes('Issue + claim payables'), false);
 
 const migration = fs.readFileSync(new URL('../../../../supabase/migrations/20261210210000_commission_invoices.sql', import.meta.url), 'utf8');
 assert.equal(migration.includes('create table public.commission_invoices'), true);

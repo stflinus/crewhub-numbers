@@ -232,6 +232,41 @@ function BookingBlock({
               <TextInput style={styles.input} value={draft.lastName} onChangeText={(lastName) => setDraft((current) => ({ ...current, lastName }))} placeholder="Last name" />
               <TextInput style={styles.input} value={draft.cell} onChangeText={(cell) => setDraft((current) => ({ ...current, cell }))} placeholder="Cell" />
               <TextInput style={styles.input} value={draft.confCxl} onChangeText={(confCxl) => setDraft((current) => ({ ...current, confCxl }))} placeholder="Conf/Cxl" />
+              <Muted>Attendance needs reps but does not create a written contract.</Muted>
+              <View style={styles.row}>
+                <Choice
+                  label="Appointment"
+                  on={draft.showCode === ''}
+                  onPress={() => setDraft((current) => ({ ...current, showCode: '', representativeIds: [] }))}
+                />
+                {TOUR_SHOW_CODES.map((code) => (
+                  <Choice
+                    key={code}
+                    label={code}
+                    on={draft.showCode === code}
+                    onPress={() => setDraft((current) => ({ ...current, showCode: code }))}
+                  />
+                ))}
+              </View>
+              {draft.showCode !== '' ? (
+                <>
+                  <View style={styles.row}>
+                    {directory.slice(0, 12).map((person) => (
+                      <Choice
+                        key={person.employeeId}
+                        label={directoryLabel(person, 'ids')}
+                        on={draft.representativeIds.includes(person.employeeId)}
+                        onPress={() => setDraft((current) => ({
+                          ...current,
+                          representativeIds: current.representativeIds.includes(person.employeeId)
+                            ? removeRep(current.representativeIds, person.employeeId)
+                            : addRep(current.representativeIds, person.employeeId),
+                        }))}
+                      />
+                    ))}
+                  </View>
+                </>
+              ) : null}
               <TextInput style={styles.input} value={draft.notes} onChangeText={(notes) => setDraft((current) => ({ ...current, notes }))} placeholder="Notes" />
               <View style={styles.actions}>
                 <Button
@@ -249,7 +284,7 @@ function BookingBlock({
                       return;
                     }
                     setEditing(false);
-                    setMessage('Booking updated.');
+                    setMessage(draft.showCode ? 'Attended tour updated without a written contract.' : 'Booking updated.');
                   })}
                 />
                 <Button title="Cancel" disabled={busy} onPress={() => setEditing(false)} />
@@ -439,6 +474,39 @@ export function BookingList() {
           <TextInput style={styles.input} value={createDraft.lastName} onChangeText={(lastName) => setCreateDraft((current) => ({ ...current, lastName }))} placeholder="Last name" />
           <TextInput style={styles.input} value={createDraft.cell} onChangeText={(cell) => setCreateDraft((current) => ({ ...current, cell }))} placeholder="Cell" />
           <TextInput style={styles.input} value={createDraft.confCxl} onChangeText={(confCxl) => setCreateDraft((current) => ({ ...current, confCxl }))} placeholder="Conf/Cxl" />
+          <Muted>YES / POP / NQ marks attended without a written contract.</Muted>
+          <View style={styles.row}>
+            <Choice
+              label="Appointment"
+              on={createDraft.showCode === ''}
+              onPress={() => setCreateDraft((current) => ({ ...current, showCode: '', representativeIds: [] }))}
+            />
+            {TOUR_SHOW_CODES.map((code) => (
+              <Choice
+                key={code}
+                label={code}
+                on={createDraft.showCode === code}
+                onPress={() => setCreateDraft((current) => ({ ...current, showCode: code }))}
+              />
+            ))}
+          </View>
+          {createDraft.showCode !== '' ? (
+            <View style={styles.row}>
+              {directory.slice(0, 12).map((person) => (
+                <Choice
+                  key={person.employeeId}
+                  label={directoryLabel(person, 'ids')}
+                  on={createDraft.representativeIds.includes(person.employeeId)}
+                  onPress={() => setCreateDraft((current) => ({
+                    ...current,
+                    representativeIds: current.representativeIds.includes(person.employeeId)
+                      ? removeRep(current.representativeIds, person.employeeId)
+                      : addRep(current.representativeIds, person.employeeId),
+                  }))}
+                />
+              ))}
+            </View>
+          ) : null}
           {createMessage ? <Text style={styles.message}>{createMessage}</Text> : null}
           <Button
             title="Save booking"

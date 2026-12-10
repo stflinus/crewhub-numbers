@@ -316,6 +316,7 @@ export default function Bookings() {
           title="New booking"
           draft={emptyManualBookingDraft()}
           seminars={seminars}
+          directory={directory}
           onClose={() => setCreating(false)}
           onSave={async (draft) => {
             const invalid = validateManualBookingDraft(draft);
@@ -329,7 +330,11 @@ export default function Bookings() {
               return;
             }
             setCreating(false);
-            setMessage('Booking saved. Manual records stay preserved across Monday sync.');
+            setMessage(
+              draft.showCode
+                ? 'Attended tour saved without a written contract. Manual records stay preserved across Monday sync.'
+                : 'Booking saved. Manual records stay preserved across Monday sync.',
+            );
             await refresh();
           }}
         />
@@ -471,6 +476,7 @@ function BookingDetail({
           title="Edit booking"
           draft={draftFromManagedBooking(row)}
           seminars={seminars}
+          directory={directory}
           onClose={() => setEditing(false)}
           onSave={async (draft) => {
             const invalid = validateManualBookingDraft(draft);
@@ -484,7 +490,11 @@ function BookingDetail({
               return;
             }
             setEditing(false);
-            onMessage('Booking updated.');
+            onMessage(
+              draft.showCode
+                ? 'Attended tour updated without a written contract.'
+                : 'Booking updated.',
+            );
             await onChanged();
           }}
         />
@@ -519,17 +529,21 @@ function BookingEditor({
   title,
   draft: initial,
   seminars,
+  directory,
   onClose,
   onSave,
 }: {
   title: string;
   draft: ManualBookingDraft;
   seminars: ReturnType<typeof seminarChoicesFromBookings>;
+  directory: readonly DirectoryRow[];
   onClose: () => void;
   onSave: (draft: ManualBookingDraft) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const reps = draft.representativeIds;
+  const attended = draft.showCode === 'YES' || draft.showCode === 'POP' || draft.showCode === 'NQ';
 
   function patch(next: Partial<ManualBookingDraft>) {
     setDraft((current) => ({ ...current, ...next }));
@@ -556,6 +570,10 @@ function BookingEditor({
         </div>
       )}
     >
+      <p className="muted">
+        Attendance (YES / POP / NQ) needs sales reps but does not create a written contract.
+        Convert to a written deal separately when there is a sale.
+      </p>
       <form className="form-grid" onSubmit={(event) => event.preventDefault()}>
         <Field label="Seminar">
           <select
@@ -599,6 +617,82 @@ function BookingEditor({
         <Field label="Conf / Cxl">
           <input value={draft.confCxl} onChange={(event) => patch({ confCxl: event.target.value })} />
         </Field>
+        <Field label="Tour classification">
+          <select
+            aria-label="Tour classification"
+            value={draft.showCode}
+            onChange={(event) => {
+              const showCode = event.target.value as ManualBookingDraft['showCode'];
+              patch({
+                showCode,
+                representativeIds: showCode === '' ? [] : draft.representativeIds,
+              });
+            }}
+          >
+            <option value="">Appointment (not attended)</option>
+            {TOUR_SHOW_CODES.map((code) => (
+              <option key={code} value={code}>{code} · attended, no contract yet</option>
+            ))}
+          </select>
+        </Field>
+        {attended ? (
+          <>
+            <Field label="POP / NQ reason">
+              <input value={draft.popNqReason} onChange={(event) => patch({ popNqReason: event.target.value })} />
+            </Field>
+            <Field label="Sales representatives">
+              <div className="stack">
+                {reps.map((repId, index) => (
+                  <div key={`attend-rep-${index}`} className="actions" style={{ alignItems: 'center' }}>
+                    <select
+                      aria-label={`Attended representative ${index + 1}`}
+                      value={repId}
+                      onChange={(event) => patch({
+                        representativeIds: replaceRep(draft.representativeIds, repId, event.target.value),
+                      })}
+                    >
+                      <option value="">Select rep</option>
+                      {directory.map((person) => (
+                        <option key={person.employeeId} value={person.employeeId}>
+                          {directoryLabel(person, 'ids')}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      type="button"
+                      onClick={() => patch({
+                        representativeIds: removeRep(draft.representativeIds, repId),
+                      })}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+                {reps.length < MAX_CORRECTION_REPS ? (
+                  <div className="actions">
+                    <select
+                      aria-label="Add attended representative"
+                      value=""
+                      onChange={(event) => {
+                        const employeeId = event.target.value;
+                        if (!employeeId) return;
+                        patch({ representativeIds: addRep(draft.representativeIds, employeeId) });
+                      }}
+                    >
+                      <option value="">Add representative</option>
+                      {directory.map((person) => (
+                        <option key={person.employeeId} value={person.employeeId}>
+                          {directoryLabel(person, 'ids')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+              </div>
+            </Field>
+          </>
+        ) : null}
         <Field label="Appointment time">
           <input value={draft.appointmentTime} onChange={(event) => patch({ appointmentTime: event.target.value })} />
         </Field>

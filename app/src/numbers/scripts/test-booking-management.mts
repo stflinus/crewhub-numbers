@@ -94,6 +94,10 @@ draft.sheetId = '1';
 assert.equal(validateManualBookingDraft(draft), 'Enter a client name.');
 draft.firstName = 'Pat';
 assert.equal(validateManualBookingDraft(draft), null);
+draft.showCode = 'YES';
+assert.ok(validateManualBookingDraft(draft));
+draft.representativeIds = ['E1'];
+assert.equal(validateManualBookingDraft(draft), null);
 
 const fromRow = draftFromManagedBooking(managed);
 assert.equal(fromRow.tourId, 'tour-1');
@@ -135,15 +139,25 @@ assert.equal(migration.includes('claim_manifest_booking'), true);
 assert.equal(migration.includes('not coalesce(v_manual, false)'), true);
 assert.equal(migration.includes("'canceled'::public.deal_status"), true);
 
+const attendedMigration = fs.readFileSync(new URL('../../../../supabase/migrations/20261210230000_attended_tours_without_contract.sql', import.meta.url), 'utf8');
+assert.equal(attendedMigration.includes('Attended tours require one to four sales representatives'), true);
+assert.equal(attendedMigration.includes('A booking with this ID already exists'), true);
+assert.equal(attendedMigration.includes('v_tour_id is null or tour.id is distinct from v_tour_id'), true);
+assert.equal(attendedMigration.includes('Attended tours require converting to a written deal'), false);
+assert.equal(attendedMigration.includes('tours_booking_id_unique'), true);
+
 const webBookings = fs.readFileSync(new URL('../../../../web/src/pages/Bookings.tsx', import.meta.url), 'utf8');
 assert.equal(webBookings.includes('saveManualBooking'), true);
 assert.equal(webBookings.includes('convertTourToWrittenDeal'), true);
 assert.equal(webBookings.includes('Open in Deals'), true);
 assert.equal(webBookings.includes('Create as Canceled'), true);
+assert.equal(webBookings.includes('without a written contract'), true);
+assert.equal(webBookings.includes('does not create a written contract'), true);
 
 const appBookings = fs.readFileSync(new URL('../components/booking-list.tsx', import.meta.url), 'utf8');
 assert.equal(appBookings.includes('mergeBookingRows'), true);
 assert.equal(appBookings.includes('convertTourToWrittenDeal'), true);
 assert.equal(appBookings.includes('Create as Canceled'), true);
+assert.equal(appBookings.includes('does not create a written contract'), true);
 
 console.log('booking management tests passed');
